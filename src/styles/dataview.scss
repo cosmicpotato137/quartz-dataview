@@ -1,0 +1,86 @@
+// Dataview output, styled with Quartz's theme variables. Class names match Obsidian Dataview's.
+
+.dataviewjs-block {
+  margin: 1rem 0;
+
+  &:empty {
+    margin: 0;
+  }
+}
+
+.dataview.table-view-table {
+  width: 100%;
+
+  & > thead > tr > th {
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  & ul.dataview-ul {
+    margin: 0;
+    padding-left: 1.2em;
+  }
+}
+
+.dataview.small-text {
+  font-size: 0.75em;
+  color: var(--gray);
+  margin-left: 0.35em;
+  font-weight: normal;
+}
+
+.dataview.list-view-ul {
+  margin: 0.5rem 0;
+}
+
+.dataview.result-group {
+  padding-left: 0.5rem;
+}
+
+.dataview.task-list-item,
+.dataview.task-list-basic-item {
+  list-style: none;
+
+  & > .task-list-item-checkbox {
+    margin-right: 0.4em;
+  }
+}
+
+.dataview.task-list-item.is-checked > span {
+  color: var(--gray);
+  text-decoration: line-through;
+}
+
+ul.contains-task-list {
+  padding-left: 1.2em;
+}
+
+pre.dataview.dataview-error,
+code.dataview.dataview-error {
+  color: var(--darkgray);
+  background-color: var(--highlight);
+  border: 1px solid var(--lightgray);
+  border-left: 3px solid #e5484d;
+  border-radius: 5px;
+  font-size: 0.85em;
+  white-space: pre-wrap;
+}
+
+pre.dataview.dataview-error {
+  padding: 0.6rem 0.8rem;
+}
+
+.dataview.dataview-error-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 4rem;
+  margin: 0.5rem 0;
+  border: 2px dashed var(--lightgray);
+  border-radius: 5px;
+
+  & > .dataview-error-message {
+    color: var(--gray);
+    margin: 0;
+  }
+}

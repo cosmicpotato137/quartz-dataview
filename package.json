@@ -1,0 +1,135 @@
+{
+  "name": "quartz-dataview",
+  "version": "0.1.0",
+  "description": "Run Obsidian DataviewJS (dataviewjs code blocks and inline $= queries) on a Quartz site.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "quartz",
+    "quartz-plugin",
+    "dataview",
+    "dataviewjs",
+    "obsidian"
+  ],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "lint": "eslint . --max-warnings=0",
+    "format": "prettier . --check",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm run lint && npm run format && npm run test",
+    "prepublishOnly": "npm run build"
+  },
+  "dependencies": {
+    "@quartz-community/types": "^1.0.0",
+    "@quartz-community/utils": "^1.0.1"
+  },
+  "devDependencies": {
+    "@types/hast": "^3.0.4",
+    "@types/luxon": "^3.7.1",
+    "@types/mdast": "^4.0.4",
+    "@types/node": "^24.10.0",
+    "@typescript-eslint/eslint-plugin": "^7.18.0",
+    "@typescript-eslint/parser": "^7.18.0",
+    "esbuild": "^0.25.0",
+    "eslint": "^8.57.0",
+    "eslint-config-prettier": "^9.1.0",
+    "github-slugger": "^2.0.0",
+    "happy-dom": "^20.0.0",
+    "luxon": "^3.7.2",
+    "marked": "^18.0.0",
+    "mdast-util-to-string": "^4.0.0",
+    "prettier": "^3.6.2",
+    "rehype-stringify": "^10.0.1",
+    "remark-frontmatter": "^5.0.0",
+    "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "remark-rehype": "^11.1.2",
+    "sass": "^1.97.3",
+    "tsup": "^8.5.0",
+    "typescript": "^5.9.3",
+    "unified": "^11.0.5",
+    "unist-util-visit": "^5.0.0",
+    "vfile": "^6.0.3",
+    "vitest": "^2.1.9"
+  },
+  "engines": {
+    "node": ">=22",
+    "npm": ">=10.9.2"
+  },
+  "quartz": {
+    "name": "dataview",
+    "displayName": "Dataview",
+    "category": [
+      "transformer",
+      "emitter"
+    ],
+    "version": "0.1.0",
+    "quartzVersion": ">=5.0.0",
+    "dependencies": [],
+    "defaultOrder": 100,
+    "defaultEnabled": true,
+    "defaultOptions": {},
+    "optionSchema": {
+      "dataviewJsKeyword": {
+        "type": "string"
+      },
+      "enableInlineDataviewJs": {
+        "type": "boolean"
+      },
+      "inlineJsQueryPrefix": {
+        "type": "string"
+      },
+      "includeUnlisted": {
+        "type": "boolean"
+      },
+      "excludeProperties": {
+        "type": "array"
+      },
+      "indexLists": {
+        "type": "boolean"
+      },
+      "indexInlineFields": {
+        "type": "boolean"
+      },
+      "obsidianShims": {
+        "type": "boolean"
+      },
+      "renderNullAs": {
+        "type": "string"
+      },
+      "warnOnEmptyResult": {
+        "type": "boolean"
+      },
+      "showResultCount": {
+        "type": "boolean"
+      },
+      "defaultDateFormat": {
+        "type": "string"
+      },
+      "defaultDateTimeFormat": {
+        "type": "string"
+      },
+      "maxRecursiveRenderDepth": {
+        "type": "number"
+      }
+    }
+  }
+}
