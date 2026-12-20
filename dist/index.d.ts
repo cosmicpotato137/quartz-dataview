@@ -91,7 +91,10 @@ interface DataviewOptions extends Partial<QuerySettings> {
     indexLists?: boolean;
     /** Index inline fields (`key:: value`). Default: true. */
     indexInlineFields?: boolean;
-    /** Install Obsidian's DOM helpers (`createEl`, `createDiv`, `el.empty()`, …) for scripts. Default: true. */
+    /**
+     * Obsidian compatibility for scripts: DOM helpers (`createEl`, `el.empty()`, …), a read-only
+     * `app` (vault, metadataCache, workspace), `Notice` and the `obsidian` module. Default: true.
+     */
     obsidianShims?: boolean;
 }
 

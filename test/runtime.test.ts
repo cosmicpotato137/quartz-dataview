@@ -65,6 +65,8 @@ const INDEX: IndexFile = {
     "Scripts/card/view.css",
     "data/table.csv",
     "img/photo.png",
+    "Scripts/widget.settings.json",
+    "Scripts/appview.js",
   ],
 };
 
@@ -78,6 +80,12 @@ const FILES: Record<string, string> = {
   "/scripts/card/view.js": `dv.el("div", "Card: " + input.name, { cls: "card" });`,
   "/scripts/card/view.css": `.card { color: red; }`,
   "/data/table.csv": "name,count\nfoo,3\nbar,5\n",
+  "/scripts/widget.settings.json": JSON.stringify({ color: "blue" }),
+  "/scripts/appview.js": `dv.paragraph(app.vault.getMarkdownFiles().length + " notes");`,
+  "/static/contentIndex.json": JSON.stringify({
+    "projects/alpha": { filePath: "Projects/Alpha.md", content: "Alpha has five words here" },
+    "projects/beta": { filePath: "Projects/Beta.md", content: "Beta text" },
+  }),
 };
 
 const CONFIG: RuntimeConfig = {
@@ -242,8 +250,6 @@ describe("dataviewjs blocks", () => {
     );
     const dql = await run(`await dv.execute("TABLE file.name")`);
     expect(dql.textContent).toContain("DQL queries are not supported");
-    const app = await run(`dv.app.vault.getFiles()`);
-    expect(app.textContent).toContain("dv.app.vault");
     const empty = await run(`dv.table(["A"], [])`);
     expect(empty.querySelector(".dataview-error-box")!.textContent).toContain("No results");
   });
@@ -276,5 +282,83 @@ describe("inline queries", () => {
   it("renders a short error for a failing expression", async () => {
     const el = await run(`nope()`, "Projects/Alpha.md", undefined, true);
     expect(el.querySelector("code.dataview-error")!.textContent).toContain("nope is not defined");
+  });
+});
+
+describe("Obsidian app shim", () => {
+  it("exposes the published vault read-only through app.vault and metadataCache", async () => {
+    const el = await run(`
+      const file = app.vault.getAbstractFileByPath("Projects/Alpha.md");
+      const words = (await app.vault.cachedRead(file)).split(" ").length;
+      const fm = app.metadataCache.getFileCache(file).frontmatter;
+      const beta = app.metadataCache.getFirstLinkpathDest("Beta", file.path);
+      const folder = app.vault.getAbstractFileByPath("Projects");
+      dv.paragraph([file.basename, file.extension, file.stat.mtime > 0, words, fm.status,
+        beta.path, folder.children.length, app.vault.getMarkdownFiles().length,
+        app.vault.getAbstractFileByPath("Nope.md")].join("|"));
+    `);
+    expect(el.textContent).toBe("Alpha|md|true|5|active|Projects/Beta.md|2|4|");
+  });
+
+  it("keeps adapter writes in localStorage, over the published file", async () => {
+    localStorage.clear();
+    const el = await run(`
+      const path = "Scripts/widget.settings.json";
+      const before = JSON.parse(await app.vault.adapter.read(path)).color;
+      await app.vault.adapter.write(path, JSON.stringify({ color: "red" }));
+      const after = JSON.parse(await app.vault.adapter.read(path)).color;
+      const missing = await app.vault.adapter.exists("Scripts/none.json");
+      dv.paragraph([before, after, missing].join("|"));
+    `);
+    expect(el.textContent).toBe("blue|red|false");
+    expect(localStorage.getItem("quartz-dataview:Scripts/widget.settings.json")).toContain("red");
+  });
+
+  it("navigates, discards frontmatter writes and rejects vault writes", async () => {
+    const spaNavigate = vi.fn();
+    vi.stubGlobal("spaNavigate", spaNavigate);
+    const el = await run(`
+      const file = app.vault.getAbstractFileByPath("Projects/Beta.md");
+      await app.workspace.getLeaf(false).openFile(file);
+      let seen;
+      await app.fileManager.processFrontMatter(file, fm => { seen = fm.status; fm.status = "x"; });
+      const again = app.metadataCache.getFileCache(file).frontmatter.status;
+      let error = "";
+      try { await app.vault.modify(file, "x"); } catch (e) { error = e.message; }
+      dv.paragraph([seen, again, error.includes("read-only")].join("|"));
+    `);
+    expect(el.textContent).toBe("done|done|true");
+    expect(String(spaNavigate.mock.calls[0]![0])).toBe("https://example.com/projects/beta");
+    vi.unstubAllGlobals();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  it("provides Dataview's eval scope (DateTime, Link, obsidian) and Notice", async () => {
+    const el = await run(`
+      new Notice("saved");
+      const holder = dv.el("div", "");
+      await obsidian.MarkdownRenderer.render(app, "**bold** [[Beta]]", holder, dv.currentFilePath);
+      dv.paragraph(DateTime.fromISO("2024-01-02").toFormat("yyyy") + " " + Duration.fromObject({ days: 2 }).as("hours")
+        + " " + (Link.file("x") instanceof Link) + " " + (typeof obsidian.Platform.isMobile));
+    `);
+    expect(document.querySelector(".notice-container .notice")!.textContent).toBe("saved");
+    expect(el.querySelector("strong")!.textContent).toBe("bold");
+    expect(el.querySelector('a[href="/projects/beta"]')).not.toBeNull();
+    expect(el.querySelector(":scope > p")!.textContent).toBe("2024 48 true boolean");
+  });
+
+  it("gives view scripts the global app, as in Obsidian", async () => {
+    const el = await run(`await dv.view("Scripts/appview")`);
+    expect(el.textContent).toBe("4 notes");
+  });
+
+  it("explains dv.app when the shims are off", async () => {
+    const el = document.createElement("div");
+    el.className = "dataviewjs-block";
+    el.dataset.dvPath = "Projects/Alpha.md";
+    el.dataset.dvSrc = "dv.app.vault.getFiles()";
+    document.body.appendChild(el);
+    await render([el], { ...CONFIG, obsidianShims: false });
+    expect(el.textContent).toContain("obsidianShims");
   });
 });

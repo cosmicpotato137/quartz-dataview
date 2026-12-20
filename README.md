@@ -60,17 +60,47 @@ Obsidian).
   `dv.io.load`, `dv.io.csv`, `dv.io.normalize`, and a subset of `dv.func`.
 - Obsidian's DOM helpers that scripts commonly use: `el.createEl`, `createDiv`, `createSpan`,
   `empty`, `setText`, `addClass`, `setAttr`, global `createEl`, `"…".contains`, `[].first()`, …
-  (turn off with `obsidianShims: false`).
 
 Output uses Dataview's markup and class names (`table-view-table`, `task-list-item`, …), styled
 with the Quartz theme variables.
+
+## Obsidian compatibility
+
+DataviewJS in Obsidian runs next to the Obsidian app, and vault scripts use it freely. With
+`obsidianShims` (on by default) the published site provides a read-only stand-in:
+
+- **`app`** (global, also `dv.app`):
+  - `app.vault`: `getAbstractFileByPath`, `getFileByPath`, `getMarkdownFiles`, `getFiles`,
+    `getRoot`, `read`/`cachedRead`, `getResourcePath`, `TFile.stat` (Quartz's dates).
+    Reading a file fetches it. Reading a note returns its **published plain text** (from
+    Quartz's search index), since note sources are not published.
+  - `app.vault.adapter`: `exists`, `read`, `stat`, `list`, and `write`/`append`/`remove`, which
+    keep data in the visitor's **localStorage**. A script's settings or cache file therefore
+    persists per browser, layered over the published copy.
+  - `app.metadataCache`: `getFileCache` (frontmatter, tags, links, list items),
+    `getFirstLinkpathDest`, `fileToLinktext`, `getTags`, `resolvedLinks`.
+  - `app.workspace`: `getLeaf().openFile(file)` and `openLinkText` navigate to the page.
+    `getActiveFile` returns the current page.
+  - `app.fileManager.processFrontMatter` runs the callback on a copy and saves nothing.
+    `vault.create`/`modify`/`delete`/… reject: the site is read-only.
+  - `app.plugins` / `app.internalPlugins` exist but are empty.
+- **`Notice`** shows a toast.
+- **Names Dataview's bundle puts in scope** for `eval`'d code in Obsidian: `DateTime`, `Duration`,
+  `Interval` and the other luxon classes, `Link`, `Values`, `Widgets`, `Groupings`, `DataArray`,
+  and `obsidian` (`Notice`, `TFile`, `TFolder`, `Component`,
+  `MarkdownRenderer.render`/`renderMarkdown`, `Platform`, `normalizePath`, `requestUrl`,
+  `sanitizeHTMLToDom`, `getAllTags`, `debounce`). As in Obsidian, these scope names reach
+  blocks and `eval`'d scripts but not `dv.view` scripts, which see only globals such as `app`.
+- **Obsidian's CSS variables** (`--text-muted`, `--background-primary`,
+  `--interactive-accent`, …) map onto Quartz's colours, so inline styles written for Obsidian
+  follow the site theme and dark mode.
 
 ## Not supported
 
 - DQL: ` ```dataview ` blocks stay as code blocks; `dv.query`, `dv.execute` and `dv.evaluate` report
   that DQL is unavailable.
-- The Obsidian API (`app`, `dv.app`, `moment`, other plugins' APIs). `dv.app` throws an
-  explanatory error.
+- Writing to the vault, `moment`, and other plugins' APIs (e.g. `window.renderChart` from the
+  Charts plugin). With `obsidianShims: false`, `dv.app` throws an explanatory error.
 - Loading notes' markdown with `dv.io.load` (Quartz does not publish note sources) or any file
   under `ignorePatterns`.
 - Interactive task checkboxes (they render read-only).
@@ -93,22 +123,22 @@ Smaller differences: tags come from Quartz, which lowercases them and replaces s
 
 ## Options
 
-| Option                    | Default                  | Description                                                           |
-| ------------------------- | ------------------------ | --------------------------------------------------------------------- |
-| `dataviewJsKeyword`       | `dataviewjs`             | Code block language of DataviewJS blocks.                             |
-| `enableInlineDataviewJs`  | `true`                   | Evaluate inline code that starts with the prefix below.               |
-| `inlineJsQueryPrefix`     | `$=`                     | Prefix of inline JS queries.                                          |
-| `includeUnlisted`         | `false`                  | Include `unlisted` pages in `dv.pages()`.                             |
-| `excludeProperties`       | `[]`                     | Frontmatter keys to keep out of the public index (`password` always). |
-| `indexLists`              | `true`                   | Index list items and tasks (`file.lists`, `file.tasks`).              |
-| `indexInlineFields`       | `true`                   | Index `key:: value` inline fields.                                    |
-| `obsidianShims`           | `true`                   | Install Obsidian's DOM helpers for scripts.                           |
-| `renderNullAs`            | `\-`                     | Markdown shown for empty values.                                      |
-| `warnOnEmptyResult`       | `true`                   | Show a box for empty tables and task lists.                           |
-| `showResultCount`         | `true`                   | Show the row count in the first table header.                         |
-| `defaultDateFormat`       | `MMMM dd, yyyy`          | Luxon format for dates.                                               |
-| `defaultDateTimeFormat`   | `h:mm a - MMMM dd, yyyy` | Luxon format for date-times.                                          |
-| `maxRecursiveRenderDepth` | `4`                      | How deep nested values are rendered.                                  |
+| Option                    | Default                  | Description                                                              |
+| ------------------------- | ------------------------ | ------------------------------------------------------------------------ |
+| `dataviewJsKeyword`       | `dataviewjs`             | Code block language of DataviewJS blocks.                                |
+| `enableInlineDataviewJs`  | `true`                   | Evaluate inline code that starts with the prefix below.                  |
+| `inlineJsQueryPrefix`     | `$=`                     | Prefix of inline JS queries.                                             |
+| `includeUnlisted`         | `false`                  | Include `unlisted` pages in `dv.pages()`.                                |
+| `excludeProperties`       | `[]`                     | Frontmatter keys to keep out of the public index (`password` always).    |
+| `indexLists`              | `true`                   | Index list items and tasks (`file.lists`, `file.tasks`).                 |
+| `indexInlineFields`       | `true`                   | Index `key:: value` inline fields.                                       |
+| `obsidianShims`           | `true`                   | Provide Obsidian's DOM helpers, a read-only `app`, `Notice`, `obsidian`. |
+| `renderNullAs`            | `\-`                     | Markdown shown for empty values.                                         |
+| `warnOnEmptyResult`       | `true`                   | Show a box for empty tables and task lists.                              |
+| `showResultCount`         | `true`                   | Show the row count in the first table header.                            |
+| `defaultDateFormat`       | `MMMM dd, yyyy`          | Luxon format for dates.                                                  |
+| `defaultDateTimeFormat`   | `h:mm a - MMMM dd, yyyy` | Luxon format for date-times.                                             |
+| `maxRecursiveRenderDepth` | `4`                      | How deep nested values are rendered.                                     |
 
 ## Development
 

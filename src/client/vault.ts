@@ -139,9 +139,24 @@ export class Vault {
     return this.pages.get(path) ?? this.local.get(path);
   }
 
+  /** The index record of a page (listed, or known from the page being viewed). */
+  pageRecord(path: string): PageRecord | undefined {
+    return this.record(path);
+  }
+
   /** All published markdown page paths. */
   allPaths(): string[] {
     return [...this.pages.keys()];
+  }
+
+  /** All published non-markdown file paths. */
+  filePaths(): string[] {
+    return [...this.files];
+  }
+
+  /** Page path for a Quartz slug, if it is a known page. */
+  pathForSlug(slug: string): string | undefined {
+    return this.pathBySlug.get(slugKey(slug));
   }
 
   // ------------------------------------------------------------------------------------------

@@ -29,7 +29,7 @@ const notAField = "x:: y";
 ## Tasks
 
 - [ ] write docs [due:: 2024-05-02] #docs
-    - [x] outline ✅ 2024-04-30
+    - [x] outline \u2705 2024-04-30
 - plain item with note:: hello
 1. [-] cancelled ^block1
 

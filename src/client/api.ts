@@ -20,15 +20,78 @@ import {
   type RenderContext,
 } from "./render";
 import { Groupings, Link, Values, Widgets, settings, type DataObject, type Literal } from "./value";
+import type { ObsidianApp } from "./obsidian-app";
+
+/**
+ * Names visible to evaluated code. In Obsidian, DataviewJS is `eval`'d inside Dataview's bundle,
+ * so scripts can use the luxon classes and Dataview's helpers bundled there without importing
+ * them (e.g. a bare `DateTime.now()`), plus Obsidian's global `app`. The same names are provided
+ * here.
+ */
+const SCOPE_NAMES = [
+  "DateTime",
+  "Duration",
+  "Interval",
+  "Info",
+  "Settings",
+  "Zone",
+  "FixedOffsetZone",
+  "IANAZone",
+  "SystemZone",
+  "InvalidZone",
+  "Luxon",
+  "Link",
+  "Values",
+  "Widgets",
+  "Groupings",
+  "DataArray",
+  "obsidian",
+  "app",
+] as const;
+
+const scope: Record<(typeof SCOPE_NAMES)[number], unknown> = {
+  DateTime: Luxon.DateTime,
+  Duration: Luxon.Duration,
+  Interval: Luxon.Interval,
+  Info: Luxon.Info,
+  Settings: Luxon.Settings,
+  Zone: Luxon.Zone,
+  FixedOffsetZone: Luxon.FixedOffsetZone,
+  IANAZone: Luxon.IANAZone,
+  SystemZone: Luxon.SystemZone,
+  InvalidZone: Luxon.InvalidZone,
+  Luxon,
+  Link,
+  Values,
+  Widgets,
+  Groupings,
+  DataArray,
+  obsidian: undefined,
+  app: undefined,
+};
+
+/** Provide the Obsidian shims (`app`, `obsidian`) to evaluated code. */
+export function setObsidianScope(app: unknown, obsidian: unknown) {
+  scope.app = app;
+  scope.obsidian = obsidian;
+}
 
 const evaluator = new Function(
+  ...SCOPE_NAMES,
   "script",
   '"use strict"; return (function () { return eval(script); }).call(this);',
-) as (this: unknown, script: string) => unknown;
+) as (this: unknown, ...args: unknown[]) => unknown;
 
 /** Evaluate `script` with `this` bound to `context` (Dataview's evalInContext, in strict mode). */
 export function evalInContext(script: string, context: unknown): unknown {
-  return evaluator.call(context, script);
+  const globals = globalThis as Record<string, unknown>;
+  const values = SCOPE_NAMES.map((name) =>
+    // Without the shims, don't hide a real global `app` / `obsidian`.
+    scope[name] === undefined && (name === "app" || name === "obsidian")
+      ? globals[name]
+      : scope[name],
+  );
+  return evaluator.call(context, ...values, script);
 }
 
 /** Wrap scripts that use `await` in an async function first, as Dataview does. */
@@ -60,6 +123,8 @@ export class FileFetcher {
 
 export interface ApiContext extends RenderContext {
   files: FileFetcher;
+  /** Read-only Obsidian `app` stand-in (when `obsidianShims` is on). */
+  app?: ObsidianApp;
 }
 
 /** Lifecycle stub for `dv.component`; cleaned up when Quartz navigates away. */
@@ -111,9 +176,9 @@ export class Component {
 }
 
 const NO_OBSIDIAN =
-  "is the Obsidian app API, which does not exist on the published site (quartz-dataview)";
+  "is the Obsidian app API; enable the plugin's obsidianShims option for a read-only stand-in";
 
-/** `dv.app`: fails with an explanation on first use instead of "cannot read properties of undefined". */
+/** `dv.app` without shims: fails with an explanation instead of "cannot read properties of undefined". */
 const obsidianApp = new Proxy(
   {},
   {
@@ -192,7 +257,7 @@ export class DataviewInlineApi {
   public luxon = Luxon;
   public settings: Record<string, unknown>;
   public index = undefined;
-  public app = obsidianApp;
+  public app: unknown;
   public io: DataviewInlineIOApi;
   public func: Record<string, (...args: any[]) => any>;
   /** The general API object (`dv.api`), with origin-taking signatures. */
@@ -210,6 +275,7 @@ export class DataviewInlineApi {
       enableInlineDataviewJs: true,
       dataviewJsKeyword: "dataviewjs",
     };
+    this.app = ctx.app ?? obsidianApp;
     this.io = new DataviewInlineIOApi(this);
     this.func = createFunctions(ctx.vault, currentFilePath);
     this.api = {

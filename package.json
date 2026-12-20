@@ -1,6 +1,6 @@
 {
   "name": "quartz-dataview",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Run Obsidian DataviewJS (dataviewjs code blocks and inline $= queries) on a Quartz site.",
   "type": "module",
   "license": "MIT",
@@ -81,7 +81,7 @@
       "transformer",
       "emitter"
     ],
-    "version": "0.1.0",
+    "version": "0.2.0",
     "quartzVersion": ">=5.0.0",
     "dependencies": [],
     "defaultOrder": 100,

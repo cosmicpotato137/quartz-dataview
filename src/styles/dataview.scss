@@ -84,3 +84,72 @@ pre.dataview.dataview-error {
     margin: 0;
   }
 }
+
+// Obsidian theme variables that DataviewJS scripts style their output with, mapped onto Quartz's
+// palette (so dark mode follows along). `:where()` keeps specificity at zero: a theme that
+// defines these variables itself wins.
+:where(:root) {
+  --background-primary: var(--light);
+  --background-primary-alt: var(--light);
+  --background-secondary: var(--highlight);
+  --background-secondary-alt: var(--lightgray);
+  --background-modifier-border: var(--lightgray);
+  --background-modifier-border-hover: var(--gray);
+  --background-modifier-hover: var(--highlight);
+  --background-modifier-active-hover: var(--highlight);
+  --background-modifier-form-field: var(--light);
+  --background-modifier-error: #e5484d33;
+  --background-modifier-success: #2ea04333;
+  --text-normal: var(--darkgray);
+  --text-muted: var(--gray);
+  --text-faint: var(--gray);
+  --text-accent: var(--secondary);
+  --text-accent-hover: var(--tertiary);
+  --text-on-accent: var(--light);
+  --text-error: #e5484d;
+  --text-warning: #d9822b;
+  --text-success: #2ea043;
+  --text-highlight-bg: var(--textHighlight);
+  --text-selection: var(--highlight);
+  --interactive-normal: var(--lightgray);
+  --interactive-hover: var(--highlight);
+  --interactive-accent: var(--secondary);
+  --interactive-accent-hover: var(--tertiary);
+  --font-interface: var(--bodyFont);
+  --font-text: var(--bodyFont);
+  --font-monospace: var(--codeFont);
+  --color-red: #e93147;
+  --color-orange: #ec7500;
+  --color-yellow: #e0ac00;
+  --color-green: #08b94e;
+  --color-cyan: #00bfbc;
+  --color-blue: #086ddd;
+  --color-purple: #7852ee;
+  --color-pink: #d53984;
+  --radius-s: 4px;
+  --radius-m: 8px;
+  --radius-l: 12px;
+}
+
+// `new Notice(...)` toasts.
+.notice-container {
+  position: fixed;
+  top: 1rem;
+  right: 1rem;
+  z-index: 10000;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: min(360px, calc(100vw - 2rem));
+}
+
+.notice {
+  background: var(--dark);
+  color: var(--light);
+  border-radius: 6px;
+  padding: 0.6rem 0.9rem;
+  font-size: 0.9rem;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+  white-space: pre-wrap;
+}

@@ -12,8 +12,10 @@ import {
   INLINE_PREAMBLE,
   asyncEvalInContext,
   errorText,
+  setObsidianScope,
   type ApiContext,
 } from "./api";
+import { Notice, createApp, createObsidianModule } from "./obsidian-app";
 import { patchArrayIsArray } from "./data-array";
 import { installObsidianShims } from "./obsidian-dom";
 import { renderErrorPre, renderValue } from "./render";
@@ -31,16 +33,35 @@ async function loadContext(config: RuntimeConfig): Promise<ApiContext> {
     throw new Error(`could not load the page index (${res.status} ${indexUrl.pathname})`);
   const index = (await res.json()) as IndexFile;
   const vault = new Vault(index, root);
-  return {
+  const files = new FileFetcher((path) => new URL(vault.fileUrl(path), root).href);
+  const ctx: ApiContext = {
     vault,
     settings,
     locale: config.locale || navigator.language || "en-US",
-    files: new FileFetcher((path) => new URL(vault.fileUrl(path), root).href),
+    files,
   };
+  setObsidianScope(undefined, undefined);
+  if (config.obsidianShims) {
+    const app = createApp(vault, files, root);
+    ctx.app = app;
+    currentVault = vault;
+    setObsidianScope(app, obsidianModule());
+    const w = globalThis as unknown as Record<string, unknown>;
+    // Obsidian's globals, for scripts loaded with dv.view (which only see globals).
+    if (!("app" in w) || (w.app as { __quartzDataview?: boolean })?.__quartzDataview) {
+      w.app = Object.assign(app, { __quartzDataview: true });
+    }
+    if (!("Notice" in w)) w.Notice = Notice;
+  }
+  return ctx;
 }
 
+let currentVault: Vault | undefined;
+let obsidian: ReturnType<typeof createObsidianModule> | undefined;
+const obsidianModule = () => (obsidian ??= createObsidianModule(() => currentVault));
+
 function getContext(config: RuntimeConfig): Promise<ApiContext> {
-  const key = config.root + "|" + config.index;
+  const key = `${config.root}|${config.index}|${config.obsidianShims}`;
   if (!context || contextKey !== key) {
     contextKey = key;
     context = loadContext(config);
