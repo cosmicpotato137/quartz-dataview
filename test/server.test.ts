@@ -104,11 +104,13 @@ describe("transformer", () => {
 
   it("replaces dataviewjs blocks and inline queries with placeholders", async () => {
     const { html } = await process();
-    expect(html).toContain('<div class="dataviewjs-block block-language-dataviewjs"');
+    expect(html).toContain(
+      '<div class="dataviewjs-block block-language-dataviewjs" data-dv-kind="dataviewjs"',
+    );
     expect(html).toContain('data-dv-path="Projects/Alpha.md"');
     expect(html).toContain("eval(await dv.io.load(&#x22;Scripts/someScript.js&#x22;));");
     expect(html).toContain(
-      '<span class="dataviewjs-inline dataview" data-dv-path="Projects/Alpha.md" data-dv-src="dv.current().file.name"></span>',
+      '<span class="dataviewjs-inline dataview" data-dv-kind="dataviewjs" data-dv-inline data-dv-path="Projects/Alpha.md" data-dv-src="dv.current().file.name"></span>',
     );
     expect(html).toContain("<code>code</code>");
     expect(html).not.toContain('language-dataviewjs"><code');
@@ -126,6 +128,73 @@ describe("transformer", () => {
     expect(record.frontmatter.password).toBeUndefined();
     expect(html).not.toContain("hunter2");
     expect(file.data.dataview?.hasQueries).toBe(true);
+  });
+
+  const QUERIES = `---
+title: Queries
+---
+\`\`\`dataview
+TABLE rating FROM #project
+\`\`\`
+
+\`\`\`js-engine
+return engine.markdown.create("*hi*");
+\`\`\`
+
+\`\`\`js-engine-debug
+return 1;
+\`\`\`
+
+Inline: \`= this.rating\`, \`$= dv.current().rating\`, \`=\` and \`a = b\`.
+`;
+
+  const render = async (opts = resolveOptions({})) => {
+    const file = fileFor(QUERIES, {
+      relativePath: "Queries.md" as never,
+      slug: "queries" as never,
+      frontmatter: { title: "Queries" },
+    });
+    const processor = unified()
+      .use(remarkParse)
+      .use(remarkGfm)
+      .use(remarkFrontmatter, ["yaml"])
+      .use(remarkDataview(opts))
+      .use(remarkRehype)
+      .use(rehypeDataview(opts))
+      .use(rehypeStringify);
+    return processor.stringify(await processor.run(processor.parse(file), file), file);
+  };
+
+  it("replaces dataview and js-engine blocks and `= …` queries with placeholders", async () => {
+    const html = await render();
+    expect(html).toContain(
+      '<div class="dataview-block block-language-dataview" data-dv-kind="dataview" data-dv-path="Queries.md" data-dv-src="TABLE rating FROM #project"',
+    );
+    expect(html).toContain(
+      '<div class="js-engine-block block-language-js-engine" data-dv-kind="js-engine" data-dv-path="Queries.md"',
+    );
+    expect(html).toContain(
+      '<div class="js-engine-block block-language-js-engine-debug" data-dv-kind="js-engine"',
+    );
+    expect(html).toContain(
+      '<span class="dataview-inline dataview" data-dv-kind="dataview" data-dv-inline data-dv-path="Queries.md" data-dv-src="this.rating"></span>',
+    );
+    expect(html).toContain('data-dv-kind="dataviewjs" data-dv-inline');
+    // A bare prefix, or code that merely contains it, stays code.
+    expect(html).toContain("<code>=</code> and <code>a = b</code>");
+    // The page record is attached once, to the first placeholder.
+    expect(html.match(/data-dv-page=/g)).toHaveLength(1);
+    expect(html.indexOf("data-dv-page=")).toBeLessThan(html.indexOf("js-engine-block"));
+  });
+
+  it("leaves disabled languages as code", async () => {
+    const html = await render(
+      resolveOptions({ enableDataview: false, enableJsEngine: false, enableInlineDataview: false }),
+    );
+    expect(html).toContain('<pre><code class="language-dataview">');
+    expect(html).toContain('<pre><code class="language-js-engine">');
+    expect(html).toContain("<code>= this.rating</code>");
+    expect(html).toContain('data-dv-kind="dataviewjs"');
   });
 
   it("exports separate transformer and emitter factories", () => {

@@ -1,12 +1,22 @@
-import { DEFAULT_QUERY_SETTINGS, type QuerySettings } from "./shared/types";
+import { DEFAULT_QUERY_SETTINGS, type QuerySettings, type RuntimeOptions } from "./shared/types";
 
 export interface DataviewOptions extends Partial<QuerySettings> {
+  /** Run ` ```dataview ` (DQL) blocks. Default: true. */
+  enableDataview?: boolean;
+  /** Evaluate inline DQL queries (inline code starting with the prefix below). Default: true. */
+  enableInlineDataview?: boolean;
+  /** Prefix of inline DQL queries. Default: `=`. */
+  inlineQueryPrefix?: string;
+  /** Run DataviewJS blocks. Default: true. */
+  enableDataviewJs?: boolean;
   /** Code block language that marks a DataviewJS block. Default: `dataviewjs`. */
   dataviewJsKeyword?: string;
   /** Evaluate inline JS queries (inline code starting with the prefix below). Default: true. */
   enableInlineDataviewJs?: boolean;
   /** Prefix of inline JS queries. Default: `$=`. */
   inlineJsQueryPrefix?: string;
+  /** Run ` ```js-engine ` blocks (the JS Engine plugin). Default: true. */
+  enableJsEngine?: boolean;
   /** List pages marked `unlisted` in `dv.pages()`. Default: false. */
   includeUnlisted?: boolean;
   /**
@@ -25,10 +35,7 @@ export interface DataviewOptions extends Partial<QuerySettings> {
   obsidianShims?: boolean;
 }
 
-export interface ResolvedOptions {
-  dataviewJsKeyword: string;
-  enableInlineDataviewJs: boolean;
-  inlineJsQueryPrefix: string;
+export interface ResolvedOptions extends RuntimeOptions {
   includeUnlisted: boolean;
   excludeProperties: Set<string>;
   indexLists: boolean;
@@ -50,14 +57,33 @@ export function resolveOptions(opts: DataviewOptions | undefined): ResolvedOptio
   }
 
   return {
+    enableDataview: o.enableDataview ?? true,
+    enableInlineDataview: o.enableInlineDataview ?? true,
+    inlineQueryPrefix: o.inlineQueryPrefix ?? "=",
+    enableDataviewJs: o.enableDataviewJs ?? true,
     dataviewJsKeyword: o.dataviewJsKeyword ?? "dataviewjs",
     enableInlineDataviewJs: o.enableInlineDataviewJs ?? true,
     inlineJsQueryPrefix: o.inlineJsQueryPrefix ?? "$=",
+    enableJsEngine: o.enableJsEngine ?? true,
     includeUnlisted: o.includeUnlisted ?? false,
     excludeProperties: new Set([...ALWAYS_EXCLUDED, ...(o.excludeProperties ?? [])]),
     indexLists: o.indexLists ?? true,
     indexInlineFields: o.indexInlineFields ?? true,
     obsidianShims: o.obsidianShims ?? true,
     settings,
+  };
+}
+
+/** The options the browser runtime needs. */
+export function runtimeOptions(opts: ResolvedOptions): RuntimeOptions {
+  return {
+    enableDataview: opts.enableDataview,
+    enableInlineDataview: opts.enableInlineDataview,
+    inlineQueryPrefix: opts.inlineQueryPrefix,
+    enableDataviewJs: opts.enableDataviewJs,
+    dataviewJsKeyword: opts.dataviewJsKeyword,
+    enableInlineDataviewJs: opts.enableInlineDataviewJs,
+    inlineJsQueryPrefix: opts.inlineJsQueryPrefix,
+    enableJsEngine: opts.enableJsEngine,
   };
 }

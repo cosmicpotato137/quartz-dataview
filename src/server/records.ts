@@ -8,7 +8,7 @@ export interface DataviewFileData {
   lists?: ListRecord[];
   /** Size of the markdown source in bytes. */
   size?: number;
-  /** The page contains at least one DataviewJS placeholder. */
+  /** The page contains at least one placeholder (DataviewJS, DQL or JS Engine). */
   hasQueries?: boolean;
 }
 

@@ -62,7 +62,7 @@ export function extractSubtags(tag: string): string[] {
   return result;
 }
 
-const EMOJI = "\\p{Extended_Pictographic}(?:\\uFE0F|\\u200D\\p{Extended_Pictographic})*";
+export const EMOJI = "\\p{Extended_Pictographic}(?:\\uFE0F|\\u200D\\p{Extended_Pictographic})*";
 const VAR_NAME_PARTS = new RegExp(`(${EMOJI})|([0-9\\p{L}_-]+)|(\\s+)|.`, "gsu");
 const HEADER_PARTS = new RegExp(`(${EMOJI})|([0-9\\p{L}_-]+)|(\\s+)|.`, "gsu");
 

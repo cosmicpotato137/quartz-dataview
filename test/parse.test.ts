@@ -7,8 +7,8 @@ import {
   parseEmbedLink,
   parseFrontmatter,
   parseInlineValue,
-  parseSource,
 } from "../src/client/parse";
+import { parseSource } from "../src/client/dql/parse";
 import { canonicalizeVarName, normalizeHeaderForLink } from "../src/client/normalize";
 import { Link } from "../src/client/value";
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.0
+
+- Dataview queries (DQL): ` ```dataview ` blocks (`TABLE`, `LIST`, `TASK`, `CALENDAR` with
+  `FROM`, `WHERE`, `SORT`, `GROUP BY`, `FLATTEN`, `LIMIT`) and inline `` `= …` `` queries, with a
+  port of Dataview's parser, engine and full function library (checked with Dataview's own test
+  suite). `dv.query`, `dv.queryMarkdown`, `dv.execute`, `dv.evaluate` and every `dv.func`
+  function now work, and Dataview's plugin API is available as `DataviewAPI` and through
+  `app.plugins`.
+- JS Engine: ` ```js-engine ` / ` ```js-engine-debug ` blocks with `engine.markdown`,
+  `engine.query`, `engine.reactive`, `engine.message`, `engine.prompt`, `engine.importJs`,
+  `engine.getPlugin` and `engine.internal`.
+- Markdown rendered by scripts supports callouts (Quartz's markup) and runs the code blocks and
+  inline queries in it, as Obsidian's renderer does.
+- `markdownTable` / `markdownList` / `markdownTaskList` produce Dataview's exact output, and task
+  lists no longer show a subtask twice when both it and its parent are listed.
+- New options: `enableDataview`, `enableInlineDataview`, `inlineQueryPrefix`, `enableDataviewJs`,
+  `enableJsEngine`.
+- Placeholders are marked with `data-dv-kind`, and the page record is embedded once per page.
+
 ## 0.2.0
 
 - Obsidian compatibility for vault scripts (`obsidianShims`): a read-only global `app`

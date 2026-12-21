@@ -5,6 +5,13 @@
  */
 import { Marked, type Tokens, type TokenizerAndRendererExtension } from "marked";
 import { slugTag } from "@quartz-community/utils/path";
+import { blockKind, inlineKind } from "../shared/languages";
+import {
+  BLOCK_CLASSES,
+  INLINE_CLASSES,
+  type PlaceholderKind,
+  type RuntimeOptions,
+} from "../shared/types";
 import { getExtension } from "./normalize";
 import { parseInnerLink } from "./parse";
 import type { Vault } from "./vault";
@@ -36,6 +43,39 @@ export const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ESCAPES[c]
 
 /** The page being rendered for; set for the duration of one synchronous parse. */
 let current: { vault: Vault; origin: string } | undefined;
+
+/**
+ * Code blocks and inline queries in rendered markdown run, as they do in Obsidian (where
+ * `MarkdownRenderer` applies every code block processor). Set by the runtime.
+ */
+let options: RuntimeOptions | undefined;
+let placeholderRunner: ((root: HTMLElement) => void) | undefined;
+
+export function configureMarkdown(
+  runtimeOptions: RuntimeOptions,
+  runner: (root: HTMLElement) => void,
+) {
+  options = runtimeOptions;
+  placeholderRunner = runner;
+}
+
+/** HTML of a placeholder the runtime fills in. */
+function placeholderHtml(
+  kind: PlaceholderKind,
+  inline: boolean,
+  lang: string,
+  code: string,
+  path: string,
+): string {
+  const classes = inline
+    ? `${INLINE_CLASSES[kind as "dataview"]} dataview`
+    : `${BLOCK_CLASSES[kind]} block-language-${lang}`;
+  const tag = inline ? "span" : "div";
+  return (
+    `<${tag} class="${escapeHtml(classes)}" data-dv-kind="${kind}"${inline ? ' data-dv-inline=""' : ""}` +
+    ` data-dv-path="${escapeHtml(path)}" data-dv-src="${escapeHtml(code)}"></${tag}>`
+  );
+}
 
 /** `300` or `300x200` image sizes from an embed's display text. */
 export function imageDimensions(display?: string): [string?, string?] {
@@ -184,10 +224,92 @@ function splitHref(href: string): [string, string | undefined] {
   return hash < 0 ? [decoded, undefined] : [decoded.slice(0, hash), decoded.slice(hash + 1)];
 }
 
+/** Quartz's names for callout types (obsidian-flavored-markdown's calloutMapping). */
+const CALLOUT_TYPES: Record<string, string> = {
+  note: "note",
+  abstract: "abstract",
+  summary: "abstract",
+  tldr: "abstract",
+  info: "info",
+  todo: "todo",
+  tip: "tip",
+  hint: "tip",
+  important: "tip",
+  success: "success",
+  check: "success",
+  done: "success",
+  question: "question",
+  help: "question",
+  faq: "question",
+  warning: "warning",
+  attention: "warning",
+  caution: "warning",
+  failure: "failure",
+  missing: "failure",
+  fail: "failure",
+  danger: "danger",
+  error: "danger",
+  bug: "bug",
+  example: "example",
+  quote: "quote",
+  cite: "quote",
+};
+
+const CALLOUT = /^\[!([\w-]+)\|?(.+?)?\]([+-]?)[ \t]*(.*)$/;
+
+/** HTML of a callout, with Quartz's markup so the theme styles it. */
+export function calloutHtml(
+  type: string,
+  titleHtml: string,
+  bodyHtml: string,
+  fold: "" | "+" | "-" = "",
+  metadata?: string,
+): string {
+  const canonical = CALLOUT_TYPES[type.toLowerCase()] ?? type.toLowerCase();
+  // No `is-collapsible`: Quartz's callout script binds a toggle to those on every `render`
+  // event, which would double up with the one `activateMarkdown` adds.
+  const classes = ["callout", canonical];
+  if (fold === "-") classes.push("is-collapsed");
+  const attrs =
+    `class="${escapeHtml(classes.join(" "))}" data-callout="${escapeHtml(canonical)}"` +
+    (fold ? ' data-callout-fold=""' : "") +
+    (metadata ? ` data-callout-metadata="${escapeHtml(metadata)}"` : "");
+  return (
+    `<blockquote ${attrs}><div class="callout-title"><div class="callout-icon"></div>` +
+    `<div class="callout-title-inner"><p>${titleHtml}</p></div>` +
+    (fold ? '<div class="fold-callout-icon callout-fold"></div>' : "") +
+    `</div>` +
+    (bodyHtml.trim() ? `<div class="callout-content">${bodyHtml}</div>` : "") +
+    `</blockquote>`
+  );
+}
+
 const md = new Marked({ gfm: true, breaks: true, async: false });
 md.use({
   extensions: [comment, wikilink, highlight, tag],
   renderer: {
+    blockquote(token: Tokens.Blockquote) {
+      const [firstLine = "", ...rest] = token.text.split("\n");
+      const m = CALLOUT.exec(firstLine);
+      if (!m) return false;
+      const [, type = "note", metadata, fold, title] = m;
+      const titleHtml = title
+        ? (md.parseInline(title, { async: false }) as string)
+        : escapeHtml(type.charAt(0).toUpperCase() + type.slice(1).replace(/-/g, " "));
+      const body = md.parse(rest.join("\n"), { async: false }) as string;
+      return calloutHtml(type, titleHtml, body, fold as "" | "+" | "-", metadata);
+    },
+    code(token: Tokens.Code) {
+      const lang = (token.lang ?? "").trim().split(/\s+/)[0] ?? "";
+      const kind = current && options ? blockKind(lang, options) : undefined;
+      if (!kind) return false;
+      return placeholderHtml(kind, false, lang, token.text, current!.origin);
+    },
+    codespan(token: Tokens.Codespan) {
+      const query = current && options ? inlineKind(token.text, options) : undefined;
+      if (!query) return false;
+      return placeholderHtml(query.kind, true, "", query.code, current!.origin);
+    },
     link(token: Tokens.Link) {
       const label = this.parser.parseInline(token.tokens);
       const title = token.title ? ` title="${escapeHtml(token.title)}"` : "";
@@ -220,6 +342,49 @@ export function markdownToHtml(markdown: string, vault: Vault, origin: string): 
   }
 }
 
+/**
+ * Make freshly inserted markdown work: collapsible callouts toggle (Quartz only binds those on
+ * navigation), and code blocks / inline queries in it run.
+ */
+export function activateMarkdown(root: HTMLElement) {
+  for (const callout of Array.from(
+    root.querySelectorAll<HTMLElement>(".callout[data-callout-fold]"),
+  )) {
+    if (callout.dataset.dvCallout) continue;
+    callout.dataset.dvCallout = "";
+    const title = callout.querySelector<HTMLElement>(":scope > .callout-title");
+    const content = callout.querySelector<HTMLElement>(":scope > .callout-content");
+    if (!title || !content) continue;
+    content.style.gridTemplateRows = callout.classList.contains("is-collapsed") ? "0fr" : "1fr";
+    title.addEventListener("click", () => {
+      const collapsed = callout.classList.toggle("is-collapsed");
+      content.style.gridTemplateRows = collapsed ? "0fr" : "1fr";
+    });
+  }
+  if (placeholderRunner && root.querySelector("[data-dv-kind]:not([data-dv-state])")) {
+    placeholderRunner(root);
+  }
+}
+
+/**
+ * Render markdown as blocks into `container` (Obsidian's `MarkdownRenderer.render`): headings,
+ * lists, tables, callouts, code blocks — and the code blocks Dataview and JS Engine run.
+ */
+export function renderMarkdownBlock(
+  markdown: string,
+  container: HTMLElement,
+  vault: Vault,
+  origin: string,
+): void {
+  const holder = document.createElement("div");
+  holder.innerHTML = markdownToHtml(markdown, vault, origin);
+  const nodes = Array.from(holder.childNodes).filter(
+    (n) => n.nodeType !== 3 || n.textContent!.trim() !== "",
+  );
+  container.append(...nodes);
+  activateMarkdown(container);
+}
+
 /** Plain text that markdown would leave unchanged. */
 const PLAIN = /^[\p{L}\p{N} ,'"()?;/\u2013\u2014-]*$/u;
 
@@ -233,6 +398,7 @@ function fill(target: HTMLElement, markdown: string, vault: Vault, origin: strin
   while (target.lastChild?.nodeType === 3 && target.lastChild.textContent!.trim() === "") {
     target.lastChild.remove();
   }
+  activateMarkdown(target);
 }
 
 /**

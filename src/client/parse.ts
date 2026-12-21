@@ -1,6 +1,6 @@
 /**
- * Parsers for Dataview literals (dates, durations, links, inline values) and for query sources
- * (`#tag`, `"folder"`, `[[link]]`, `outgoing([[link]])`, `and`, `or`, `-`).
+ * Parsers for Dataview literals (dates, durations, links, inline values). Query sources and the
+ * rest of the query language are in `dql/parse.ts`.
  *
  * Behaviour follows obsidian-dataview's parsimmon grammar (MIT, Copyright (c) 2021 Michael Brenan):
  * src/expression/parse.ts, src/data-import/markdown-file.ts, src/data-import/common.ts.
@@ -67,7 +67,7 @@ const DATE_REGEX =
   /^(\d{4})-(\d{2})(?:-(\d{2})(?:T(\d{2})(?::(\d{2})(?::(\d{2})(?:\.(\d{3}))?(?:([+-]\d{1,2}(?::\d{2})?)|(Z)|\[([0-9A-Za-z+\-/_]+)\])?)?)?)?)?/;
 
 /** Parse a date prefix of `text`; returns the date and how many characters it used. */
-function parseDatePrefix(text: string): { value: DateTime; length: number } | undefined {
+export function parseDatePrefix(text: string): { value: DateTime; length: number } | undefined {
   const m = DATE_REGEX.exec(text);
   if (!m) return undefined;
   let dt = DateTime.fromObject({ year: Number(m[1]), month: Number(m[2]) });
@@ -101,7 +101,7 @@ const DURATION_PART = new RegExp(`(-?[0-9]+(?:\\.[0-9]+)?)\\s*(${DURATION_UNITS.
 const DURATION_SEP = /\s*,\s*|\s*/y;
 
 /** Parse a duration prefix like `4hr2min` or `1 day, 3 hours`. */
-function parseDurationPrefix(text: string): { value: Duration; length: number } | undefined {
+export function parseDurationPrefix(text: string): { value: Duration; length: number } | undefined {
   let pos = 0;
   let total: Duration | undefined;
   let consumed = 0;
@@ -157,7 +157,8 @@ export function parseEmbedLink(text: string): Link | undefined {
   return res && res.length === text.length ? res.value : undefined;
 }
 
-const TAG_CHARS = "[^\\u2000-\\u206F\\u2E00-\\u2E7F'!\"#$%&()*+,.:;<=>?@^`{|}~\\[\\]\\\\\\s]";
+export const TAG_CHARS =
+  "[^\\u2000-\\u206F\\u2E00-\\u2E7F'!\"#$%&()*+,.:;<=>?@^`{|}~\\[\\]\\\\\\s]";
 const TAG = new RegExp(`^#${TAG_CHARS}*`, "u");
 const POTENTIAL_TAG = /#[^\s,;.:!?'"`()[\]{}]+/gu;
 
@@ -263,115 +264,4 @@ export function parseFrontmatter(value: any): Literal {
     return value;
   }
   return null;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Sources
-// ---------------------------------------------------------------------------------------------
-
-export type Source =
-  | { type: "tag"; tag: string }
-  | { type: "csv"; path: string }
-  | { type: "folder"; folder: string }
-  | { type: "link"; file: string; direction: "incoming" | "outgoing" }
-  | { type: "empty" }
-  | { type: "negate"; child: Source }
-  | { type: "binaryop"; op: "&" | "|"; left: Source; right: Source };
-
-/** Parse a query source such as `#tag and -"Archive"` or `[[Note]] or outgoing([[Other]])`. */
-export function parseSource(input: string): Source {
-  let pos = 0;
-  const fail = (msg: string): never => {
-    throw new Error(`${msg} at position ${pos} in '${input}'`);
-  };
-  const ws = () => {
-    while (pos < input.length && /\s/.test(input[pos]!)) pos++;
-  };
-
-  const parseString = (): string => {
-    if (input[pos] !== '"') fail("Expected a string");
-    let out = "";
-    for (pos++; pos < input.length; pos++) {
-      const ch = input[pos]!;
-      if (ch === "\\" && pos + 1 < input.length) {
-        const next = input[++pos]!;
-        out += next === '"' || next === "\\" ? next : "\\" + next;
-      } else if (ch === '"') {
-        pos++;
-        return out;
-      } else {
-        out += ch;
-      }
-    }
-    return fail("Unterminated string");
-  };
-
-  const parseLink = (): Link => {
-    const m = /^\[\[([^[\]]*?)\]\]/u.exec(input.substring(pos));
-    if (!m) fail("Expected a [[link]]");
-    pos += m![0].length;
-    return parseInnerLink(m![1]!);
-  };
-
-  const parseAtom = (): Source => {
-    ws();
-    const rest = input.substring(pos);
-    if (rest.startsWith("(")) {
-      pos++;
-      const inner = parseExpr();
-      ws();
-      if (input[pos] !== ")") fail("Expected ')'");
-      pos++;
-      return inner;
-    }
-    if (rest.startsWith("-") || rest.startsWith("!")) {
-      pos++;
-      return { type: "negate", child: parseAtom() };
-    }
-    if (/^outgoing\(/.test(rest)) {
-      pos += "outgoing(".length;
-      ws();
-      const link = parseLink();
-      ws();
-      if (input[pos] !== ")") fail("Expected ')'");
-      pos++;
-      return { type: "link", file: link.path, direction: "outgoing" };
-    }
-    if (rest.startsWith("[[")) {
-      return { type: "link", file: parseLink().path, direction: "incoming" };
-    }
-    if (rest.startsWith('"')) return { type: "folder", folder: parseString() };
-    if (rest.startsWith("#")) {
-      const tag = TAG.exec(rest);
-      pos += tag![0].length;
-      return { type: "tag", tag: tag![0] };
-    }
-    if (/^csv\(/.test(rest)) {
-      pos += "csv(".length;
-      ws();
-      const path = parseString();
-      ws();
-      if (input[pos] !== ")") fail("Expected ')'");
-      pos++;
-      return { type: "csv", path };
-    }
-    return fail("Expected a tag, folder, link, or csv");
-  };
-
-  const parseExpr = (): Source => {
-    let left = parseAtom();
-    for (;;) {
-      ws();
-      const m = /^(and|or|&|\|)/i.exec(input.substring(pos));
-      if (!m) return left;
-      pos += m[0].length;
-      const op = m[1]!.toLowerCase() === "and" || m[1] === "&" ? "&" : "|";
-      left = { type: "binaryop", op, left, right: parseAtom() };
-    }
-  };
-
-  const result = parseExpr();
-  ws();
-  if (pos < input.length) fail("Unexpected input");
-  return result;
 }

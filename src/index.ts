@@ -1,5 +1,5 @@
 import type { QuartzEmitterPlugin, QuartzTransformerPlugin } from "@quartz-community/types";
-import { resolveOptions, type DataviewOptions } from "./options";
+import { resolveOptions, runtimeOptions, type DataviewOptions } from "./options";
 import { INDEX_FILE, type ClientConfig } from "./shared/types";
 import { LOADER_SOURCE, RUNTIME_FILE, STYLES } from "./server/assets";
 import { emitDataview } from "./server/emitter";
@@ -12,8 +12,9 @@ export type { IndexFile, PageRecord, ListRecord, QuerySettings } from "./shared/
 const scriptJson = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003c");
 
 /**
- * Transformer half: turns ```dataviewjs blocks and `$= …` inline queries into placeholders,
- * indexes inline fields and tasks, and adds the small loader script and the styles.
+ * Transformer half: turns ```dataviewjs, ```dataview and ```js-engine blocks and `$= …` / `= …`
+ * inline queries into placeholders, indexes inline fields and tasks, and adds the small loader
+ * script and the styles.
  *
  * Quartz instantiates this plugin once per category it declares, so the transformer and the
  * emitter are separate factories; only this one contributes page resources.
@@ -34,6 +35,7 @@ export const DataviewTransformer: QuartzTransformerPlugin<DataviewOptions> = (us
         index: INDEX_FILE,
         locale: ctx.cfg.configuration.locale ?? "en-US",
         settings: opts.settings,
+        options: runtimeOptions(opts),
         obsidianShims: opts.obsidianShims,
       };
       return {

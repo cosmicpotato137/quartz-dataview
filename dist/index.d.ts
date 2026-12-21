@@ -74,12 +74,22 @@ interface IndexFile {
 }
 
 interface DataviewOptions extends Partial<QuerySettings> {
+    /** Run ` ```dataview ` (DQL) blocks. Default: true. */
+    enableDataview?: boolean;
+    /** Evaluate inline DQL queries (inline code starting with the prefix below). Default: true. */
+    enableInlineDataview?: boolean;
+    /** Prefix of inline DQL queries. Default: `=`. */
+    inlineQueryPrefix?: string;
+    /** Run DataviewJS blocks. Default: true. */
+    enableDataviewJs?: boolean;
     /** Code block language that marks a DataviewJS block. Default: `dataviewjs`. */
     dataviewJsKeyword?: string;
     /** Evaluate inline JS queries (inline code starting with the prefix below). Default: true. */
     enableInlineDataviewJs?: boolean;
     /** Prefix of inline JS queries. Default: `$=`. */
     inlineJsQueryPrefix?: string;
+    /** Run ` ```js-engine ` blocks (the JS Engine plugin). Default: true. */
+    enableJsEngine?: boolean;
     /** List pages marked `unlisted` in `dv.pages()`. Default: false. */
     includeUnlisted?: boolean;
     /**
@@ -99,8 +109,9 @@ interface DataviewOptions extends Partial<QuerySettings> {
 }
 
 /**
- * Transformer half: turns ```dataviewjs blocks and `$= …` inline queries into placeholders,
- * indexes inline fields and tasks, and adds the small loader script and the styles.
+ * Transformer half: turns ```dataviewjs, ```dataview and ```js-engine blocks and `$= …` / `= …`
+ * inline queries into placeholders, indexes inline fields and tasks, and adds the small loader
+ * script and the styles.
  *
  * Quartz instantiates this plugin once per category it declares, so the transformer and the
  * emitter are separate factories; only this one contributes page resources.

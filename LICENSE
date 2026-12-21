@@ -22,7 +22,8 @@ SOFTWARE.
 
 ---
 
-Parts of src/client and src/server/extract.ts are ported from obsidian-dataview
+Parts of src/client (including src/client/dql), src/server/extract.ts and
+test/dataview-upstream.test.ts are ported from obsidian-dataview
 (https://github.com/blacksmithgu/obsidian-dataview), used under the MIT License:
 
 Copyright (c) 2021 Michael Brenan

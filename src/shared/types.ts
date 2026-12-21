@@ -9,9 +9,47 @@ export const INDEX_VERSION = 1;
 export const STATIC_DIR = "static/dataview";
 export const INDEX_FILE = `${STATIC_DIR}/index.json`;
 
-/** CSS classes of the placeholders the transformer leaves in the page. */
-export const BLOCK_CLASS = "dataviewjs-block";
-export const INLINE_CLASS = "dataviewjs-inline";
+/** What runs a placeholder: DataviewJS, DQL (` ```dataview `) or JS Engine. */
+export type PlaceholderKind = "dataviewjs" | "dataview" | "js-engine";
+
+/**
+ * Placeholders the transformer (or markdown rendered in the browser) leaves in the page carry
+ * `data-dv-kind`; inline ones (`` `$= …` ``, `` `= …` ``) also carry `data-dv-inline`.
+ */
+export const PLACEHOLDER_SELECTOR = "[data-dv-kind]";
+
+/** CSS classes of block placeholders, as Obsidian names code block containers. */
+export const BLOCK_CLASSES: Record<PlaceholderKind, string> = {
+  dataviewjs: "dataviewjs-block",
+  dataview: "dataview-block",
+  "js-engine": "js-engine-block",
+};
+
+/** CSS classes of inline placeholders. */
+export const INLINE_CLASSES: Record<"dataviewjs" | "dataview", string> = {
+  dataviewjs: "dataviewjs-inline",
+  dataview: "dataview-inline",
+};
+
+/** Code block languages JS Engine handles. */
+export const JS_ENGINE_LANGUAGES = ["js-engine", "js-engine-debug"];
+
+/** Which languages and inline prefixes run, and how (mirrors the plugin options). */
+export interface RuntimeOptions {
+  /** ```dataview blocks. */
+  enableDataview: boolean;
+  /** `= …` inline queries. */
+  enableInlineDataview: boolean;
+  inlineQueryPrefix: string;
+  /** ```dataviewjs blocks. */
+  enableDataviewJs: boolean;
+  dataviewJsKeyword: string;
+  /** `$= …` inline queries. */
+  enableInlineDataviewJs: boolean;
+  inlineJsQueryPrefix: string;
+  /** ```js-engine blocks. */
+  enableJsEngine: boolean;
+}
 
 /** Dataview rendering settings (a subset of Dataview's own QuerySettings). */
 export interface QuerySettings {
@@ -108,6 +146,7 @@ export interface ClientConfig {
   index: string;
   locale: string;
   settings: QuerySettings;
+  options: RuntimeOptions;
   obsidianShims: boolean;
 }
 

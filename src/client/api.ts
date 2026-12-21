@@ -1,15 +1,32 @@
 /**
- * The `dv` object DataviewJS code runs against, and the evaluation helpers.
+ * The `dv` object DataviewJS code runs against, Dataview's plugin API (`DataviewAPI`), and the
+ * evaluation helpers.
  *
  * Ported from obsidian-dataview (MIT, Copyright (c) 2021 Michael Brenan): src/api/inline-api.ts,
- * src/api/plugin-api.ts, src/ui/views/js-view.ts. Obsidian's app, vault and DQL engine are not
- * available on a static site; those entry points explain that instead of failing obscurely.
+ * src/api/plugin-api.ts, src/ui/views/js-view.ts. Obsidian's app and vault are not available on
+ * a static site; those entry points explain that instead of failing obscurely.
  */
 import * as Luxon from "luxon";
 import type { DateTime, Duration } from "luxon";
+import type { QuerySettings, RuntimeOptions } from "../shared/types";
+import { parseCsv } from "./csv";
 import { DataArray } from "./data-array";
-import { createFunctions } from "./functions";
-import { canonicalizeVarName } from "./normalize";
+import { Context } from "./dql/context";
+import {
+  defaultLinkHandler,
+  executeCalendar,
+  executeList,
+  executeTable,
+  executeTask,
+  queryContext,
+  type IdentifierMeaning,
+} from "./dql/engine";
+import { markdownList, markdownTable, markdownTaskList, type ExportSettings } from "./dql/export";
+import type { Query } from "./dql/field";
+import { bindFunctions, type BoundFunctionImpl } from "./dql/functions";
+import { parseField, parseQuery } from "./dql/parse";
+import { Result } from "./dql/result";
+import { renderInlineQuery, renderQuery } from "./dql/views";
 import { parseFrontmatter, parseInlineValue } from "./parse";
 import {
   renderErrorPre,
@@ -19,7 +36,16 @@ import {
   renderValue,
   type RenderContext,
 } from "./render";
-import { Groupings, Link, Values, Widgets, settings, type DataObject, type Literal } from "./value";
+import {
+  Groupings,
+  Link,
+  Values,
+  Widgets,
+  settings,
+  type DataObject,
+  type Grouping,
+  type Literal,
+} from "./value";
 import type { ObsidianApp } from "./obsidian-app";
 
 /**
@@ -123,6 +149,7 @@ export class FileFetcher {
 
 export interface ApiContext extends RenderContext {
   files: FileFetcher;
+  options: RuntimeOptions;
   /** Read-only Obsidian `app` stand-in (when `obsidianShims` is on). */
   app?: ObsidianApp;
 }
@@ -178,31 +205,46 @@ export class Component {
 const NO_OBSIDIAN =
   "is the Obsidian app API; enable the plugin's obsidianShims option for a read-only stand-in";
 
-/** `dv.app` without shims: fails with an explanation instead of "cannot read properties of undefined". */
-const obsidianApp = new Proxy(
-  {},
-  {
-    get(_target, prop) {
-      if (typeof prop === "symbol" || prop === "then" || prop === "toJSON") return undefined;
-      throw new Error(`dv.app.${String(prop)}: dv.app ${NO_OBSIDIAN}`);
+/** `app` without shims: fails with an explanation instead of "cannot read properties of undefined". */
+export function unavailable(name: string) {
+  return new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        if (typeof prop === "symbol" || prop === "then" || prop === "toJSON") return undefined;
+        throw new Error(`${name}.${String(prop)}: ${name} ${NO_OBSIDIAN}`);
+      },
     },
-  },
-);
+  );
+}
 
-const DQL_UNSUPPORTED =
-  "Dataview: DQL queries are not supported on the published site; use the JavaScript API (dv.pages, dv.table, \u2026) instead.";
+/** Text for an evaluation error, including the stack when the browser provides one. */
+export function errorText(e: unknown): string {
+  if (e instanceof Error)
+    return e.stack && e.stack.includes(e.message) ? e.stack : `${e}\n${e.stack ?? ""}`;
+  return String(e);
+}
 
-/** A failed Dataview `Result`. */
-const failure = (error: string) => ({
-  successful: false as const,
-  error,
-  orElseThrow() {
-    throw new Error(error);
-  },
-});
+// ------------------------------------------------------------------------------------- results
 
-export class DataviewInlineIOApi {
-  constructor(private readonly api: DataviewInlineApi) {}
+export type TableResult = {
+  type: "table";
+  headers: string[];
+  values: Literal[][];
+  idMeaning: IdentifierMeaning;
+};
+export type ListResult = { type: "list"; values: Literal[]; primaryMeaning: IdentifierMeaning };
+export type TaskResult = { type: "task"; values: Grouping<DataObject> };
+export type CalendarResult = { type: "calendar"; values: { date: DateTime; link: Link }[] };
+export type QueryResult = TableResult | ListResult | TaskResult | CalendarResult;
+/** `forceId` overrides `WITHOUT ID`. */
+export type QueryApiSettings = { forceId?: boolean };
+
+// ------------------------------------------------------------------------------------- io
+
+/** `dv.io` / `DataviewAPI.io`: loading published files. */
+export class DataviewIOApi {
+  constructor(private readonly ctx: ApiContext) {}
 
   /** Load a CSV as a data array of rows (with canonicalised keys added). */
   async csv(path: Link | string, originFile?: string): Promise<DataArray<DataObject> | undefined> {
@@ -211,13 +253,12 @@ export class DataviewInlineIOApi {
         `dv.io.csv only handles string or link paths; was provided type '${typeof path}'.`,
       );
     }
-    const origin = originFile || this.api.currentFilePath;
-    const resolved = this.normalize(path, origin);
-    const text = this.api.ctx.vault.isFile(resolved)
-      ? await this.api.ctx.files.load(resolved)
-      : undefined;
+    const resolved = this.normalize(path, originFile);
+    const text = this.ctx.vault.isFile(resolved) ? await this.ctx.files.load(resolved) : undefined;
     if (text === undefined) {
-      throw Error(`Could not find CSV for path '${path}' (relative to origin '${origin ?? "/"}')`);
+      throw Error(
+        `Could not find CSV for path '${path}' (relative to origin '${originFile ?? "/"}')`,
+      );
     }
     return DataArray.from(parseCsv(text), settings);
   }
@@ -229,8 +270,8 @@ export class DataviewInlineIOApi {
         `dv.io.load only handles string or link paths; was provided type '${typeof path}'.`,
       );
     }
-    const resolved = this.normalize(path, originFile || this.api.currentFilePath);
-    const { vault, files } = this.api.ctx;
+    const resolved = this.normalize(path, originFile);
+    const { vault, files } = this.ctx;
     if (vault.isFile(resolved)) {
       const text = await files.load(resolved);
       if (text === undefined) console.warn(`dv.io.load: could not fetch '${resolved}'.`);
@@ -247,149 +288,266 @@ export class DataviewInlineIOApi {
   /** Resolve a path relative to an origin file, like Dataview does. */
   normalize(path: Link | string, originFile?: string): string {
     const realPath = Values.isLink(path) ? path.path : path;
-    return this.api.ctx.vault.resolveRelative(realPath, originFile || this.api.currentFilePath);
+    return this.ctx.vault.resolveRelative(realPath, originFile);
   }
 }
 
-export class DataviewInlineApi {
+/** `dv.io` bound to the current file. */
+export class DataviewInlineIOApi {
+  constructor(
+    private readonly io: DataviewIOApi,
+    private readonly currentFile: string,
+  ) {}
+
+  csv(path: Link | string, originFile?: string) {
+    return this.io.csv(path, originFile || this.currentFile);
+  }
+  load(path: Link | string, originFile?: string) {
+    return this.io.load(path, originFile || this.currentFile);
+  }
+  normalize(path: Link | string, originFile?: string) {
+    return this.io.normalize(path, originFile || this.currentFile);
+  }
+}
+
+// ------------------------------------------------------------------------------------- shared helpers
+
+const toArray = (raw: unknown): DataArray<any> =>
+  DataArray.isDataArray(raw)
+    ? raw
+    : Array.isArray(raw)
+      ? DataArray.wrap(raw, settings)
+      : DataArray.wrap([raw], settings);
+
+const toDate = (value: unknown) =>
+  value instanceof Date ? Luxon.DateTime.fromJSDate(value) : (value as Literal);
+
+/** Dataview's settings object, as scripts see it (`dv.settings`). */
+function settingsView(ctx: ApiContext): Record<string, unknown> {
+  return { ...ctx.settings, ...ctx.options, allowHtml: true };
+}
+
+function renderListInto(container: HTMLElement, values: unknown, origin: string, ctx: ApiContext) {
+  if (!values) return;
+  const items =
+    Array.isArray(values) || DataArray.isDataArray(values)
+      ? (values as Iterable<Literal>)
+      : Array.from(values as Iterable<Literal>);
+  const sub = document.createElement("div");
+  container.appendChild(sub);
+  renderListView(sub, items, origin, ctx);
+}
+
+function renderTableInto(
+  container: HTMLElement,
+  headers: unknown,
+  values: unknown,
+  origin: string,
+  ctx: ApiContext,
+) {
+  const sub = document.createElement("div");
+  sub.className = "table-container";
+  container.appendChild(sub);
+  renderTableView(
+    sub,
+    Array.from((headers ?? []) as Iterable<string>),
+    Array.from((values ?? []) as Iterable<unknown>),
+    origin,
+    ctx,
+  );
+}
+
+function renderTasksInto(
+  container: HTMLElement,
+  tasks: unknown,
+  groupByFile: boolean,
+  origin: string,
+  ctx: ApiContext,
+) {
+  const grouped =
+    !Groupings.isGrouping(Array.from((tasks ?? []) as Iterable<any>)) && groupByFile
+      ? toArray(tasks).groupBy((t: any) => Link.file(t.path))
+      : tasks;
+  const sub = document.createElement("div");
+  container.appendChild(sub);
+  renderTaskView(sub, grouped as Grouping<Record<string, any>>, origin, ctx);
+}
+
+/** Run a DQL query into a new element at the end of `container`. */
+async function executeInto(
+  container: HTMLElement,
+  source: string,
+  origin: string,
+  ctx: ApiContext,
+) {
+  const sub = document.createElement("div");
+  sub.className = "block-language-dataview";
+  container.appendChild(sub);
+  await renderQuery(sub, source, origin, ctx);
+}
+
+/** Run DataviewJS in `container` (cleared first, as Dataview does). */
+async function executeJsIn(
+  container: HTMLElement,
+  code: string,
+  origin: string,
+  component: Component,
+  ctx: ApiContext,
+) {
+  container.innerHTML = "";
+  const api = new DataviewInlineApi(ctx, container, origin, component);
+  try {
+    await asyncEvalInContext(BLOCK_PREAMBLE + code, api);
+  } catch (e) {
+    container.innerHTML = "";
+    renderErrorPre(container, "Evaluation Error: " + errorText(e));
+  }
+}
+
+// ------------------------------------------------------------------------------------- plugin API
+
+/**
+ * Dataview's plugin API: `DataviewAPI`, `app.plugins.plugins.dataview.api` and `dv.api`.
+ * Methods take an explicit origin file where the inline `dv` API uses the current file.
+ */
+export class DataviewApi {
   public value = Values;
   public widget = Widgets;
   public luxon = Luxon;
-  public settings: Record<string, unknown>;
   public index = undefined;
+  public settings: Record<string, unknown>;
+  public io: DataviewIOApi;
+  public evaluationContext: Context;
+  public func: Record<string, BoundFunctionImpl>;
   public app: unknown;
-  public io: DataviewInlineIOApi;
-  public func: Record<string, (...args: any[]) => any>;
-  /** The general API object (`dv.api`), with origin-taking signatures. */
-  public api: Record<string, unknown>;
+  public version = {
+    current: "0.5.70",
+    compare: (op: string, version: string) => compareVersions("0.5.70", op, version),
+  };
 
-  constructor(
-    public readonly ctx: ApiContext,
-    public container: HTMLElement,
-    public currentFilePath: string,
-    public component: Component,
-  ) {
-    this.settings = {
-      ...ctx.settings,
-      enableDataviewJs: true,
-      enableInlineDataviewJs: true,
-      dataviewJsKeyword: "dataviewjs",
-    };
-    this.app = ctx.app ?? obsidianApp;
-    this.io = new DataviewInlineIOApi(this);
-    this.func = createFunctions(ctx.vault, currentFilePath);
-    this.api = {
-      page: (path: string | Link, origin?: string) =>
-        ctx.vault.page(path, origin ?? currentFilePath),
-      pages: (query?: string, origin?: string) =>
-        ctx.vault.pagePaths(query, origin ?? currentFilePath).flatMap((p) => {
-          const page = ctx.vault.page(p, origin ?? currentFilePath);
-          return page ? [page] : [];
-        }),
-      pagePaths: (query?: string, origin?: string) =>
-        ctx.vault.pagePaths(query, origin ?? currentFilePath),
-      array: (raw: unknown) => this.array(raw),
-      isArray: (raw: unknown) => this.isArray(raw),
-      fileLink: (path: string, embed?: boolean, display?: string) =>
-        this.fileLink(path, embed, display),
-      date: (v: any) => this.date(v),
-      duration: (v: any) => this.duration(v),
-      parse: (v: string) => this.parse(v),
-      literal: (v: unknown) => this.literal(v),
-      compare: (a: unknown, b: unknown) => this.compare(a, b),
-      equal: (a: unknown, b: unknown) => this.equal(a, b),
-      io: this.io,
-      value: Values,
-      widget: Widgets,
-      luxon: Luxon,
-      settings: this.settings,
-      func: this.func,
-      renderValue: (
-        value: Literal,
-        el: HTMLElement,
-        _component: unknown,
-        path: string,
-        inline = false,
-      ) => renderValue(value, el, path, ctx, inline),
-    };
+  constructor(public readonly ctx: ApiContext) {
+    this.settings = settingsView(ctx);
+    this.io = new DataviewIOApi(ctx);
+    this.evaluationContext = new Context(defaultLinkHandler(ctx.vault, ""), ctx.settings);
+    this.func = bindFunctions(this.evaluationContext);
+    this.app = ctx.app ?? unavailable("app");
   }
 
   // ---------------------------------------------------------------------------------- queries
 
-  pagePaths(query?: string): DataArray<string> {
-    return this.ctx.vault.pagePaths(query, this.currentFilePath);
+  pagePaths(query?: string, originFile?: string): DataArray<string> {
+    return this.ctx.vault.pagePaths(query, originFile);
   }
 
-  page(path: string | Link): Record<string, any> | undefined {
-    return this.ctx.vault.page(path, this.currentFilePath);
+  page(path: string | Link, originFile?: string): Record<string, any> | undefined {
+    return this.ctx.vault.page(path, originFile);
   }
 
-  pages(query?: string): DataArray<any> {
-    return this.pagePaths(query).flatMap((p) => {
-      const result = this.page(p);
-      return result ? [result] : [];
+  pages(query?: string, originFile?: string): DataArray<Record<string, any>> {
+    return this.pagePaths(query, originFile).flatMap((p) => {
+      const page = this.page(p, originFile);
+      return page ? [page] : [];
     });
   }
 
-  current(): Record<string, any> | undefined {
-    return this.page(this.currentFilePath);
+  async query(
+    source: string | Query,
+    originFile?: string,
+    settings?: QueryApiSettings,
+  ): Promise<Result<QueryResult, string>> {
+    const parsed =
+      typeof source === "string" ? parseQuery(source) : Result.success<Query, string>(source);
+    if (!parsed.successful) return parsed.cast();
+    const query = parsed.value;
+    const origin = originFile ?? "";
+    const header = query.header;
+    if ((header.type === "list" || header.type === "table") && settings?.forceId !== undefined) {
+      header.showId = settings.forceId;
+    }
+    switch (header.type) {
+      case "calendar":
+        return (await executeCalendar(query, this.ctx, origin)).map((r) => ({
+          type: "calendar" as const,
+          values: r.data,
+        }));
+      case "task":
+        return (await executeTask(query, this.ctx, origin)).map((r) => ({
+          type: "task" as const,
+          values: r.tasks,
+        }));
+      case "list":
+        return (await executeList(query, this.ctx, origin)).map((r) => ({
+          type: "list" as const,
+          values: r.data,
+          primaryMeaning: r.primaryMeaning,
+        }));
+      case "table":
+        return (await executeTable(query, this.ctx, origin)).map((r) => ({
+          type: "table" as const,
+          values: r.data,
+          headers: r.names,
+          idMeaning: r.idMeaning,
+        }));
+    }
   }
 
-  async query(_source?: string, _originFile?: string, _settings?: unknown) {
-    return failure(DQL_UNSUPPORTED);
+  async tryQuery(source: string | Query, originFile?: string, settings?: QueryApiSettings) {
+    return (await this.query(source, originFile, settings)).orElseThrow();
   }
 
-  async tryQuery(_source?: string, _originFile?: string, _settings?: unknown): Promise<never> {
-    throw new Error(DQL_UNSUPPORTED);
-  }
-
-  async queryMarkdown(_source?: string, _originFile?: string, _settings?: unknown) {
-    return failure(DQL_UNSUPPORTED);
+  async queryMarkdown(
+    source: string | Query,
+    originFile?: string,
+    settings?: Partial<QueryApiSettings & ExportSettings>,
+  ): Promise<Result<string, string>> {
+    const result = await this.query(source, originFile, settings);
+    if (!result.successful) return result.cast();
+    const value = result.value;
+    switch (value.type) {
+      case "list":
+        return Result.success(this.markdownList(value.values, settings));
+      case "table":
+        return Result.success(this.markdownTable(value.headers, value.values, settings));
+      case "task":
+        return Result.success(this.markdownTaskList(value.values, settings));
+      case "calendar":
+        return Result.failure("Cannot render calendar queries to markdown.");
+    }
   }
 
   async tryQueryMarkdown(
-    _source?: string,
-    _originFile?: string,
-    _settings?: unknown,
-  ): Promise<never> {
-    throw new Error(DQL_UNSUPPORTED);
+    source: string | Query,
+    originFile?: string,
+    settings?: Partial<QueryApiSettings & ExportSettings>,
+  ): Promise<string> {
+    return (await this.queryMarkdown(source, originFile, settings)).orElseThrow();
   }
 
-  evaluate(_expression?: string, _context?: DataObject) {
-    return failure(DQL_UNSUPPORTED);
+  /** Evaluate an expression such as `x + 6` with optional variables. */
+  evaluate(expression: string, context?: DataObject, originFile?: string): Result<Literal, string> {
+    const field = parseField(expression);
+    if (!field.successful) return Result.failure(`Failed to parse expression "${expression}"`);
+    const evaluation = originFile
+      ? new Context(defaultLinkHandler(this.ctx.vault, originFile), this.ctx.settings)
+      : this.evaluationContext;
+    return evaluation.evaluate(field.value, context);
   }
 
-  tryEvaluate(_expression?: string, _context?: DataObject): never {
-    throw new Error(DQL_UNSUPPORTED);
+  tryEvaluate(expression: string, context?: DataObject, originFile?: string): Literal {
+    return this.evaluate(expression, context, originFile).orElseThrow();
   }
 
-  async execute(_source?: string) {
-    renderErrorPre(this.container, DQL_UNSUPPORTED);
-  }
-
-  /** Run more DataviewJS in this container (which it clears first, as Dataview does). */
-  async executeJs(code: string) {
-    this.container.innerHTML = "";
-    const api = new DataviewInlineApi(
-      this.ctx,
-      this.container,
-      this.currentFilePath,
-      this.component,
-    );
-    try {
-      await asyncEvalInContext(BLOCK_PREAMBLE + code, api);
-    } catch (e) {
-      this.container.innerHTML = "";
-      renderErrorPre(this.container, "Evaluation Error: " + errorText(e));
-    }
+  /** Evaluate an expression in the context of a file (with `this`). */
+  evaluateInline(expression: string, origin: string): Result<Literal, string> {
+    const field = parseField(expression);
+    if (!field.successful) return Result.failure(`Failed to parse expression "${expression}"`);
+    return queryContext(this.ctx, origin).evaluate(field.value);
   }
 
   // ---------------------------------------------------------------------------------- utility
 
   array(raw: unknown): DataArray<any> {
-    if (DataArray.isDataArray(raw)) return raw;
-    if (Array.isArray(raw)) return DataArray.wrap(raw, settings);
-    return DataArray.wrap([raw], settings);
+    return toArray(raw);
   }
 
   isArray(raw: unknown): raw is DataArray<any> | any[] {
@@ -413,11 +571,264 @@ export class DataviewInlineApi {
   }
 
   date(pathlike: string | Link | DateTime | Date): DateTime | null {
-    return this.func.date!(pathlike);
+    return this.func.date!(toDate(pathlike)) as DateTime | null;
+  }
+
+  duration(str: string | Duration): Duration | null {
+    return this.func.dur!(str as Literal) as Duration | null;
+  }
+
+  parse(value: string): Literal {
+    return parseInlineValue(value);
+  }
+
+  literal(value: unknown): Literal {
+    return parseFrontmatter(value);
+  }
+
+  clone(value: Literal): Literal {
+    return Values.deepCopy(value);
+  }
+
+  compare(a: unknown, b: unknown): number {
+    return Values.compareValue(a, b, this.evaluationContext.linkHandler.normalize);
+  }
+
+  equal(a: unknown, b: unknown): boolean {
+    return this.compare(a, b) === 0;
+  }
+
+  // ---------------------------------------------------------------------------------- rendering
+
+  async execute(source: string, container: HTMLElement, _component: unknown, filePath: string) {
+    await executeInto(container, source, filePath, this.ctx);
+  }
+
+  async executeJs(code: string, container: HTMLElement, component: unknown, filePath: string) {
+    const c = component instanceof Component ? component : new Component();
+    await executeJsIn(container, code, filePath, c, this.ctx);
+  }
+
+  async list(values: unknown, container: HTMLElement, _component: unknown, filePath: string) {
+    renderListInto(container, values, filePath, this.ctx);
+  }
+
+  async table(
+    headers: string[],
+    values: unknown,
+    container: HTMLElement,
+    _component: unknown,
+    filePath: string,
+  ) {
+    renderTableInto(container, headers, values, filePath, this.ctx);
+  }
+
+  async taskList(
+    tasks: unknown,
+    groupByFile = true,
+    container: HTMLElement,
+    _component: unknown,
+    filePath = "",
+  ) {
+    renderTasksInto(container, tasks, groupByFile, filePath, this.ctx);
+  }
+
+  async renderValue(
+    value: unknown,
+    container: HTMLElement,
+    _component: unknown,
+    filePath: string,
+    inline = false,
+  ) {
+    renderValue(value as Literal, container, filePath, this.ctx, inline);
+  }
+
+  // ---------------------------------------------------------------------------------- export
+
+  markdownTable(
+    headers: string[] | undefined,
+    values: unknown,
+    exportSettings?: Partial<ExportSettings>,
+  ): string {
+    const rows = Array.from((values ?? []) as Iterable<unknown>).map((row) =>
+      Array.from(row as Iterable<Literal>),
+    );
+    return markdownTable(Array.from(headers ?? []), rows, {
+      ...this.ctx.settings,
+      ...exportSettings,
+    });
+  }
+
+  markdownList(values: unknown, _settings?: Partial<ExportSettings>): string {
+    return markdownList(Array.from((values ?? []) as Iterable<Literal>));
+  }
+
+  markdownTaskList(values: unknown, _settings?: Partial<ExportSettings>): string {
+    return markdownTaskList(Array.from((values ?? []) as Iterable<Record<string, any>>));
+  }
+}
+
+/** Compare `a` with `b` using `op` (`>=`, `<`, …) as semantic versions. */
+function compareVersions(a: string, op: string, b: string): boolean {
+  const parts = (v: string) => v.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const [x, y] = [parts(a), parts(b)];
+  let cmp = 0;
+  for (let i = 0; i < Math.max(x.length, y.length) && cmp === 0; i++) {
+    cmp = Math.sign((x[i] ?? 0) - (y[i] ?? 0));
+  }
+  switch (op) {
+    case ">":
+      return cmp > 0;
+    case ">=":
+      return cmp >= 0;
+    case "<":
+      return cmp < 0;
+    case "<=":
+      return cmp <= 0;
+    case "!=":
+      return cmp !== 0;
+    default:
+      return cmp === 0;
+  }
+}
+
+const apis = new WeakMap<ApiContext, DataviewApi>();
+
+/** The plugin API for a context (one per page index). */
+export function dataviewApi(ctx: ApiContext): DataviewApi {
+  let api = apis.get(ctx);
+  if (!api) {
+    api = new DataviewApi(ctx);
+    apis.set(ctx, api);
+  }
+  return api;
+}
+
+// ------------------------------------------------------------------------------------- inline API
+
+/** The `dv` object: the plugin API bound to the current file, container and component. */
+export class DataviewInlineApi {
+  public value = Values;
+  public widget = Widgets;
+  public luxon = Luxon;
+  public index = undefined;
+  public settings: Record<string, unknown>;
+  public app: unknown;
+  public api: DataviewApi;
+  public io: DataviewInlineIOApi;
+  /** Context with `this` set to the current page, for `dv.evaluate` and `dv.func`. */
+  public evaluationContext: Context;
+  public func: Record<string, BoundFunctionImpl>;
+
+  constructor(
+    public readonly ctx: ApiContext,
+    public container: HTMLElement,
+    public currentFilePath: string,
+    public component: Component,
+  ) {
+    this.api = dataviewApi(ctx);
+    this.settings = this.api.settings;
+    this.app = this.api.app;
+    this.io = new DataviewInlineIOApi(this.api.io, currentFilePath);
+    this.evaluationContext = queryContext(ctx, currentFilePath);
+    this.func = bindFunctions(this.evaluationContext);
+  }
+
+  // ---------------------------------------------------------------------------------- queries
+
+  pagePaths(query?: string): DataArray<string> {
+    return this.api.pagePaths(query, this.currentFilePath);
+  }
+
+  page(path: string | Link): Record<string, any> | undefined {
+    return this.api.page(path, this.currentFilePath);
+  }
+
+  pages(query?: string): DataArray<any> {
+    return this.api.pages(query, this.currentFilePath);
+  }
+
+  current(): Record<string, any> | undefined {
+    return this.page(this.currentFilePath);
+  }
+
+  query(source: string | Query, originFile?: string, settings?: QueryApiSettings) {
+    return this.api.query(source, originFile ?? this.currentFilePath, settings);
+  }
+
+  tryQuery(source: string | Query, originFile?: string, settings?: QueryApiSettings) {
+    return this.api.tryQuery(source, originFile ?? this.currentFilePath, settings);
+  }
+
+  queryMarkdown(
+    source: string | Query,
+    originFile?: string,
+    settings?: Partial<QueryApiSettings & ExportSettings>,
+  ) {
+    return this.api.queryMarkdown(source, originFile ?? this.currentFilePath, settings);
+  }
+
+  tryQueryMarkdown(
+    source: string | Query,
+    originFile?: string,
+    settings?: Partial<QueryApiSettings & ExportSettings>,
+  ) {
+    return this.api.tryQueryMarkdown(source, originFile ?? this.currentFilePath, settings);
+  }
+
+  /** Evaluate a DQL expression; `this` is the current page. */
+  evaluate(expression: string, context?: DataObject): Result<Literal, string> {
+    const field = parseField(expression);
+    if (!field.successful) return Result.failure(`Failed to parse expression "${expression}"`);
+    return this.evaluationContext.evaluate(field.value, context);
+  }
+
+  tryEvaluate(expression: string, context?: DataObject): Literal {
+    return this.evaluate(expression, context).orElseThrow();
+  }
+
+  /** Render a DQL query here. */
+  async execute(source: string) {
+    await executeInto(this.container, source, this.currentFilePath, this.ctx);
+  }
+
+  /** Run more DataviewJS in this container (which it clears first, as Dataview does). */
+  async executeJs(code: string) {
+    await executeJsIn(this.container, code, this.currentFilePath, this.component, this.ctx);
+  }
+
+  // ---------------------------------------------------------------------------------- utility
+
+  array(raw: unknown): DataArray<any> {
+    return toArray(raw);
+  }
+
+  isArray(raw: unknown): raw is DataArray<any> | any[] {
+    return DataArray.isDataArray(raw) || Array.isArray(raw);
+  }
+
+  isDataArray(raw: unknown): raw is DataArray<any> {
+    return DataArray.isDataArray(raw);
+  }
+
+  fileLink(path: string, embed = false, display?: string): Link {
+    return Link.file(path, embed, display);
+  }
+
+  sectionLink(path: string, section: string, embed = false, display?: string): Link {
+    return Link.header(path, section, embed, display);
+  }
+
+  blockLink(path: string, blockId: string, embed = false, display?: string): Link {
+    return Link.block(path, blockId, embed, display);
+  }
+
+  date(pathlike: string | Link | DateTime | Date): DateTime | null {
+    return this.func.date!(toDate(pathlike)) as DateTime | null;
   }
 
   duration(dur: string | Duration): Duration | null {
-    return this.func.dur!(dur);
+    return this.func.dur!(dur as Literal) as Duration | null;
   }
 
   parse(value: string): Literal {
@@ -528,76 +939,35 @@ export class DataviewInlineApi {
     }
   }
 
-  list(values?: any[] | DataArray<any>) {
-    if (!values) return;
-    if (!Array.isArray(values) && !DataArray.isDataArray(values))
-      values = Array.from(values as Iterable<any>);
-    const sub = document.createElement("div");
-    this.container.appendChild(sub);
-    renderListView(sub, values, this.currentFilePath, this.ctx);
+  list(values?: unknown) {
+    renderListInto(this.container, values, this.currentFilePath, this.ctx);
   }
 
-  table(headers: string[] | DataArray<string>, values?: any[][] | DataArray<any>) {
-    if (!headers) headers = [];
-    if (!values) values = [];
-    const sub = document.createElement("div");
-    sub.className = "table-container";
-    this.container.appendChild(sub);
-    renderTableView(sub, headers, values, this.currentFilePath, this.ctx);
+  table(headers: unknown, values?: unknown) {
+    renderTableInto(this.container, headers, values, this.currentFilePath, this.ctx);
   }
 
-  taskList(tasks: any, groupByFile = true) {
-    const grouped =
-      !Groupings.isGrouping(Array.from(tasks ?? [])) && groupByFile
-        ? this.array(tasks).groupBy((t: any) => Link.file(t.path))
-        : tasks;
-    const sub = document.createElement("div");
-    this.container.appendChild(sub);
-    renderTaskView(sub, grouped, this.currentFilePath, this.ctx);
+  taskList(tasks: unknown, groupByFile = true) {
+    renderTasksInto(this.container, tasks, groupByFile, this.currentFilePath, this.ctx);
   }
 
-  // ---------------------------------------------------------------------------------- markdown export
+  // ---------------------------------------------------------------------------------- export
 
-  markdownTable(headers: string[] | undefined, values?: any[][] | DataArray<any>): string {
-    const head = Array.from(headers ?? []).map(escapeCell);
-    const rows = Array.from(values ?? []).map((row) =>
-      Array.from(row as Iterable<unknown>).map((v) => escapeCell(Values.toString(v, settings))),
-    );
-    const line = (cells: string[]) => "| " + cells.join(" | ") + " |";
-    return [line(head), line(head.map(() => "---")), ...rows.map(line)].join("\n") + "\n";
+  markdownTable(
+    headers: string[] | undefined,
+    values?: unknown,
+    settings?: Partial<ExportSettings>,
+  ) {
+    return this.api.markdownTable(headers, values, settings);
   }
 
-  markdownList(values?: any[] | DataArray<any>): string {
-    return (
-      Array.from(values ?? [])
-        .map((v) => "- " + Values.toString(v, settings).replace(/\n/g, " "))
-        .join("\n") + "\n"
-    );
+  markdownList(values?: unknown, settings?: Partial<ExportSettings>) {
+    return this.api.markdownList(values, settings);
   }
 
-  markdownTaskList(values: any): string {
-    const lines: string[] = [];
-    const walk = (items: Iterable<any>, indent: string) => {
-      for (const item of items) {
-        if (Groupings.isElementGroup(item)) {
-          lines.push(`${indent}## ${Values.toString(item.key, settings)}`);
-          walk(item.rows, indent);
-          continue;
-        }
-        const box = item.task ? `[${item.status ?? " "}] ` : "";
-        lines.push(
-          `${indent}${item.symbol ?? "-"} ${box}${String(item.text ?? "").replace(/\n/g, " ")}`,
-        );
-        if (item.children?.length) walk(item.children, indent + "    ");
-      }
-    };
-    walk(Array.from(values ?? []), "");
-    return lines.join("\n") + "\n";
+  markdownTaskList(values: unknown, settings?: Partial<ExportSettings>) {
+    return this.api.markdownTaskList(values, settings);
   }
-}
-
-function escapeCell(text: string): string {
-  return text.replace(/\|/g, "\\|").replace(/\n/g, "<br>");
 }
 
 /** Apply Obsidian's DomElementInfo (`cls`, `attr`, `text`, …) to an element. */
@@ -620,61 +990,27 @@ function applyElementInfo(element: HTMLElement, o: Record<string, any>) {
   }
 }
 
-/** Text for an evaluation error, including the stack when the browser provides one. */
-export function errorText(e: unknown): string {
-  if (e instanceof Error)
-    return e.stack && e.stack.includes(e.message) ? e.stack : `${e}\n${e.stack ?? ""}`;
-  return String(e);
+/** Render a DQL block placeholder. */
+export async function runDataviewBlock(
+  el: HTMLElement,
+  source: string,
+  path: string,
+  ctx: ApiContext,
+) {
+  el.replaceChildren();
+  el.style.overflowX = "auto";
+  await renderQuery(el, source, path, ctx);
 }
 
-/** Minimal RFC 4180 CSV parser (quoted fields, escaped quotes, CRLF); `#` lines are comments. */
-export function parseCsv(content: string): DataObject[] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = "";
-  let quoted = false;
-  for (let i = 0; i < content.length; i++) {
-    const ch = content[i]!;
-    if (quoted) {
-      if (ch === '"' && content[i + 1] === '"') {
-        field += '"';
-        i++;
-      } else if (ch === '"') quoted = false;
-      else field += ch;
-    } else if (ch === '"' && field === "") quoted = true;
-    else if (ch === ",") {
-      row.push(field);
-      field = "";
-    } else if (ch === "\n" || ch === "\r") {
-      if (ch === "\r" && content[i + 1] === "\n") i++;
-      row.push(field);
-      rows.push(row);
-      row = [];
-      field = "";
-    } else field += ch;
-  }
-  if (field !== "" || row.length > 0) {
-    row.push(field);
-    rows.push(row);
-  }
-
-  const data = rows.filter(
-    (r) => !(r.length === 1 && r[0] === "") && !(r[0] ?? "").startsWith("#"),
-  );
-  const [header, ...body] = data;
-  if (!header) return [];
-  return body.map((cells) => {
-    const result: DataObject = {};
-    header.forEach((key, index) => {
-      const raw = cells[index] ?? "";
-      let value: Literal;
-      if (raw === "") value = null;
-      else if (/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(raw.trim())) value = Number(raw);
-      else if (/^(true|false)$/i.test(raw.trim())) value = raw.trim().toLowerCase() === "true";
-      else value = parseFrontmatter(raw);
-      result[key] = value;
-      result[canonicalizeVarName(key)] = value;
-    });
-    return result;
-  });
+/** Render an inline `= expression` placeholder. */
+export function runDataviewInline(
+  el: HTMLElement,
+  expression: string,
+  path: string,
+  ctx: ApiContext,
+) {
+  el.replaceChildren();
+  renderInlineQuery(el, expression, path, ctx);
 }
+
+export type { QuerySettings };

@@ -1,128 +1,9 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "../src/client/runtime";
-import { DEFAULT_QUERY_SETTINGS, type IndexFile, type RuntimeConfig } from "../src/shared/types";
+import { CONFIG, fetchMock, placeholder, run, setup } from "./fixtures";
 
-const INDEX: IndexFile = {
-  version: 1,
-  pages: [
-    {
-      path: "Projects/Alpha.md",
-      slug: "projects/alpha",
-      title: "Alpha",
-      frontmatter: {
-        title: "Alpha",
-        status: "active",
-        started: "2024-03-01",
-        rating: 4,
-        related: "[[Beta]]",
-        tags: ["project", "work/client"],
-      },
-      tags: ["project", "work/client"],
-      links: ["projects/beta"],
-      ctime: "2024-03-01T10:00:00.000Z",
-      mtime: "2024-04-01T10:00:00.000Z",
-      fields: { "Due Date": ["2024-05-01"] },
-      lists: [
-        {
-          line: 10,
-          lineCount: 1,
-          list: 10,
-          symbol: "-",
-          text: "write docs [due:: 2024-05-02]",
-          status: " ",
-          section: "Tasks",
-          fields: { due: ["2024-05-02"] },
-        },
-        { line: 11, lineCount: 1, list: 10, symbol: "-", text: "ship it", status: "x", parent: 10 },
-      ],
-    },
-    {
-      path: "Projects/Beta.md",
-      slug: "projects/beta",
-      title: "Beta",
-      frontmatter: { title: "Beta", status: "done", rating: 2, tags: ["project"] },
-      tags: ["project"],
-    },
-    {
-      path: "Notes/Overview.md",
-      slug: "notes/overview",
-      frontmatter: { title: "Overview" },
-      links: ["projects/alpha", "projects/beta"],
-    },
-    {
-      path: "Secret/Locked.md",
-      slug: "secret/locked",
-      title: "Locked",
-      tags: ["project"],
-      restricted: true,
-    },
-  ],
-  files: [
-    "Scripts/someScript.js",
-    "Scripts/helpers.js",
-    "Scripts/card/view.js",
-    "Scripts/card/view.css",
-    "data/table.csv",
-    "img/photo.png",
-    "Scripts/widget.settings.json",
-    "Scripts/appview.js",
-  ],
-};
-
-const FILES: Record<string, string> = {
-  "/static/dataview/index.json": JSON.stringify(INDEX),
-  "/scripts/somescript.js": `
-    const rows = dv.pages('"Projects"').sort(p => p.file.name).map(p => [p.file.link, p.status]);
-    dv.table(["Name", "Status"], rows);
-  `,
-  "/scripts/helpers.js": `function shout(s) { return s.toUpperCase(); }\ndv.paragraph(shout("hi"));`,
-  "/scripts/card/view.js": `dv.el("div", "Card: " + input.name, { cls: "card" });`,
-  "/scripts/card/view.css": `.card { color: red; }`,
-  "/data/table.csv": "name,count\nfoo,3\nbar,5\n",
-  "/scripts/widget.settings.json": JSON.stringify({ color: "blue" }),
-  "/scripts/appview.js": `dv.paragraph(app.vault.getMarkdownFiles().length + " notes");`,
-  "/static/contentIndex.json": JSON.stringify({
-    "projects/alpha": { filePath: "Projects/Alpha.md", content: "Alpha has five words here" },
-    "projects/beta": { filePath: "Projects/Beta.md", content: "Beta text" },
-  }),
-};
-
-const CONFIG: RuntimeConfig = {
-  runtime: "static/dataview/runtime.js",
-  index: "static/dataview/index.json",
-  locale: "en-US",
-  settings: DEFAULT_QUERY_SETTINGS,
-  obsidianShims: true,
-  root: "https://example.com/",
-};
-
-const fetchMock = vi.fn(async (input: string | URL) => {
-  const url = new URL(String(input));
-  const body = FILES[url.pathname];
-  return body === undefined
-    ? new Response("not found", { status: 404 })
-    : new Response(body, { status: 200 });
-});
-
-beforeEach(() => {
-  vi.stubGlobal("fetch", fetchMock);
-  document.body.innerHTML = "";
-});
-
-/** Create a placeholder like the transformer does, render it, return it. */
-async function run(code: string, path = "Projects/Alpha.md", page?: object, inline = false) {
-  const el = document.createElement(inline ? "span" : "div");
-  el.className = inline
-    ? "dataviewjs-inline dataview"
-    : "dataviewjs-block block-language-dataviewjs";
-  el.dataset.dvPath = path;
-  el.dataset.dvSrc = code;
-  if (page) el.dataset.dvPage = JSON.stringify(page);
-  document.body.appendChild(el);
-  await render([el], CONFIG);
-  return el;
-}
+beforeEach(setup);
 
 describe("dataviewjs blocks", () => {
   it("runs a script loaded with eval(await dv.io.load(...))", async () => {
@@ -243,13 +124,11 @@ describe("dataviewjs blocks", () => {
     expect(el.querySelector("p")!.textContent).toBe("true 2");
   });
 
-  it("shows evaluation errors and unsupported APIs clearly", async () => {
+  it("shows evaluation errors and empty results clearly", async () => {
     const boom = await run(`throw new Error("boom")`);
     expect(boom.querySelector("pre.dataview.dataview-error")!.textContent).toContain(
       "Evaluation Error: Error: boom",
     );
-    const dql = await run(`await dv.execute("TABLE file.name")`);
-    expect(dql.textContent).toContain("DQL queries are not supported");
     const empty = await run(`dv.table(["A"], [])`);
     expect(empty.querySelector(".dataview-error-box")!.textContent).toContain("No results");
   });
@@ -353,11 +232,7 @@ describe("Obsidian app shim", () => {
   });
 
   it("explains dv.app when the shims are off", async () => {
-    const el = document.createElement("div");
-    el.className = "dataviewjs-block";
-    el.dataset.dvPath = "Projects/Alpha.md";
-    el.dataset.dvSrc = "dv.app.vault.getFiles()";
-    document.body.appendChild(el);
+    const el = placeholder("dv.app.vault.getFiles()");
     await render([el], { ...CONFIG, obsidianShims: false });
     expect(el.textContent).toContain("obsidianShims");
   });

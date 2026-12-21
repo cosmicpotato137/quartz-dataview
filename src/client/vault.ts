@@ -19,14 +19,9 @@ import {
   getParentFolder,
   stripTime,
 } from "./normalize";
-import {
-  extractLinks,
-  extractTags,
-  parseFrontmatter,
-  parseInlineValue,
-  parseSource,
-  type Source,
-} from "./parse";
+import { extractLinks, extractTags, parseFrontmatter, parseInlineValue } from "./parse";
+import type { Source } from "./dql/field";
+import { parseSource } from "./dql/parse";
 import { Link, Values, settings, type Literal } from "./value";
 
 type FieldMap = Map<string, Literal[]>;
@@ -257,10 +252,11 @@ export class Vault {
     } catch (ex) {
       throw new Error(`Failed to parse query in 'pagePaths': ${ex}`);
     }
-    return DataArray.from(this.matching(source, origin), settings);
+    return DataArray.from(this.sourcePaths(source, origin), settings);
   }
 
-  private matching(source: Source, origin: string): Set<string> {
+  /** Paths (pages, or a CSV file for `csv(…)`) matching a parsed source; throws on a bad link. */
+  sourcePaths(source: Source, origin: string): Set<string> {
     switch (source.type) {
       case "empty":
         return new Set();
@@ -296,13 +292,13 @@ export class Vault {
         return new Set(this.outlinkPaths(record).filter((p) => this.pages.has(p)));
       }
       case "binaryop": {
-        const left = this.matching(source.left, origin);
-        const right = this.matching(source.right, origin);
+        const left = this.sourcePaths(source.left, origin);
+        const right = this.sourcePaths(source.right, origin);
         if (source.op === "&") return new Set([...right].filter((e) => left.has(e)));
         return new Set([...left, ...right]);
       }
       case "negate": {
-        const child = this.matching(source.child, origin);
+        const child = this.sourcePaths(source.child, origin);
         return new Set([...this.pages.keys()].filter((p) => !child.has(p)));
       }
     }
@@ -335,14 +331,22 @@ export class Vault {
     const resolved = this.resolve(raw, origin);
     if (!resolved) return undefined;
     const record = this.record(resolved);
-    return record ? this.serialize(record) : undefined;
+    return record ? this.serialize(record, true) : undefined;
+  }
+
+  /**
+   * A page as DQL queries see it (plain arrays, where `dv.page` has data arrays), by exact path.
+   */
+  pageData(path: string): Record<string, any> | undefined {
+    const record = this.record(path);
+    return record ? this.serialize(record, false) : undefined;
   }
 
   private parseValue(value: Literal, path: string): Literal {
     return Values.mapLeaves(value, (t) => (Values.isLink(t) ? this.normalizeLink(t, path) : t));
   }
 
-  private serialize(record: PageRecord): Record<string, any> {
+  private serialize(record: PageRecord, dataArrays: boolean): Record<string, any> {
     const path = record.path;
     const frontmatter = record.frontmatter ?? (record.title ? { title: record.title } : {});
 
@@ -388,8 +392,10 @@ export class Vault {
     const day = findDate(path, finalized);
     if (day) file.day = day;
 
-    for (const [key, value] of Object.entries(file)) {
-      if (Array.isArray(value)) file[key] = DataArray.wrap(value, settings);
+    if (dataArrays) {
+      for (const [key, value] of Object.entries(file)) {
+        if (Array.isArray(value)) file[key] = DataArray.wrap(value, settings);
+      }
     }
 
     const result: Record<string, any> = { file };

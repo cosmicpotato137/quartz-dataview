@@ -1,9 +1,9 @@
 /**
  * Inline loader, included on every page. It stays tiny: when a page (or a popover, or content
- * that was just decrypted) has DataviewJS placeholders, it imports the runtime and hands them
- * over.
+ * that was just decrypted) has DataviewJS, DQL or JS Engine placeholders, it imports the runtime
+ * and hands them over.
  */
-import { BLOCK_CLASS, INLINE_CLASS, type ClientConfig, type RuntimeConfig } from "../shared/types";
+import { PLACEHOLDER_SELECTOR, type ClientConfig, type RuntimeConfig } from "../shared/types";
 
 interface RuntimeModule {
   render(elements: HTMLElement[], config: RuntimeConfig): Promise<void>;
@@ -14,8 +14,8 @@ type DataviewWindow = Window & {
   __quartzDataviewLoader?: boolean;
 };
 
-const PENDING = `.${BLOCK_CLASS}:not([data-dv-state]), .${INLINE_CLASS}:not([data-dv-state])`;
-const ALL = `.${BLOCK_CLASS}, .${INLINE_CLASS}`;
+const PENDING = `${PLACEHOLDER_SELECTOR}:not([data-dv-state])`;
+const ALL = PLACEHOLDER_SELECTOR;
 
 (() => {
   const w = window as DataviewWindow;
@@ -47,7 +47,7 @@ const ALL = `.${BLOCK_CLASS}, .${INLINE_CLASS}`;
       for (const el of elements) {
         if (el.dataset.dvState !== "pending") continue;
         el.dataset.dvState = "error";
-        if (!el.classList.contains(BLOCK_CLASS)) continue;
+        if (el.hasAttribute("data-dv-inline")) continue;
         const pre = document.createElement("pre");
         pre.className = "dataview dataview-error";
         pre.textContent = `Dataview: could not load the runtime (${e}).`;

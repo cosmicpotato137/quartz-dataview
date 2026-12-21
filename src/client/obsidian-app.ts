@@ -9,9 +9,11 @@
  *   caches persist per browser. Writing notes is not possible: `fileManager.processFrontMatter`
  *   runs the callback on a copy and discards it; `vault.create/modify/…` reject.
  * - `workspace.openFile` / `openLinkText` navigate to the page.
+ * - `plugins.getPlugin("dataview")` and `getPlugin("js-engine")` return the APIs this plugin
+ *   provides; other plugins are absent.
  */
 import { Component } from "./api";
-import { markdownToHtml } from "./markdown";
+import { renderMarkdownBlock } from "./markdown";
 import { getExtension, getFileName, getFileTitle, getParentFolder } from "./normalize";
 import { Values } from "./value";
 import type { Vault } from "./vault";
@@ -470,6 +472,8 @@ export function createApp(vault: Vault, files: FileFetcher, root: URL) {
     },
   };
 
+  const pluginRegistry: Record<string, unknown> = {};
+
   const fileManager = {
     /** Runs the callback on a copy of the frontmatter; nothing is saved on the published site. */
     async processFrontMatter(file: TFile, fn: (fm: Record<string, unknown>) => void) {
@@ -487,10 +491,10 @@ export function createApp(vault: Vault, files: FileFetcher, root: URL) {
     workspace,
     fileManager,
     plugins: {
-      plugins: {} as Record<string, unknown>,
+      plugins: pluginRegistry,
       manifests: {} as Record<string, unknown>,
       enabledPlugins: new Set<string>(),
-      getPlugin: () => null,
+      getPlugin: (id: string) => pluginRegistry[id] ?? null,
     },
     internalPlugins: {
       plugins: {} as Record<string, unknown>,
@@ -520,6 +524,13 @@ export function createApp(vault: Vault, files: FileFetcher, root: URL) {
 
 export type ObsidianApp = ReturnType<typeof createApp>;
 
+/** Make a plugin the site provides (Dataview, JS Engine) visible to `app.plugins`. */
+export function registerPlugin(app: ObsidianApp, id: string, plugin: Record<string, unknown>) {
+  app.plugins.plugins[id] = plugin;
+  app.plugins.enabledPlugins.add(id);
+  app.plugins.manifests[id] = { id, name: plugin.name ?? id, version: plugin.version ?? "" };
+}
+
 /** Obsidian's base class for components that own a container element. */
 export class MarkdownRenderChild extends Component {
   constructor(public containerEl: HTMLElement) {
@@ -536,9 +547,7 @@ export function createObsidianModule(getVault: () => Vault | undefined) {
     _component?: unknown,
   ) => {
     const vault = getVault();
-    const holder = document.createElement("div");
-    holder.innerHTML = vault ? markdownToHtml(markdown, vault, sourcePath) : "";
-    el.append(...Array.from(holder.childNodes));
+    if (vault) renderMarkdownBlock(markdown, el, vault, sourcePath);
   };
 
   const mobile = window.matchMedia?.("(max-width: 800px)").matches ?? false;

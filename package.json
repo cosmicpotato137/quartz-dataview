@@ -1,7 +1,7 @@
 {
   "name": "quartz-dataview",
-  "version": "0.2.0",
-  "description": "Run Obsidian DataviewJS (dataviewjs code blocks and inline $= queries) on a Quartz site.",
+  "version": "0.3.0",
+  "description": "Run Obsidian Dataview (DQL and DataviewJS, blocks and inline queries) and JS Engine code blocks on a Quartz site.",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -9,6 +9,8 @@
     "quartz-plugin",
     "dataview",
     "dataviewjs",
+    "dql",
+    "js-engine",
     "obsidian"
   ],
   "files": [
@@ -81,13 +83,25 @@
       "transformer",
       "emitter"
     ],
-    "version": "0.2.0",
+    "version": "0.3.0",
     "quartzVersion": ">=5.0.0",
     "dependencies": [],
     "defaultOrder": 100,
     "defaultEnabled": true,
     "defaultOptions": {},
     "optionSchema": {
+      "enableDataview": {
+        "type": "boolean"
+      },
+      "enableInlineDataview": {
+        "type": "boolean"
+      },
+      "inlineQueryPrefix": {
+        "type": "string"
+      },
+      "enableDataviewJs": {
+        "type": "boolean"
+      },
       "dataviewJsKeyword": {
         "type": "string"
       },
@@ -96,6 +110,9 @@
       },
       "inlineJsQueryPrefix": {
         "type": "string"
+      },
+      "enableJsEngine": {
+        "type": "boolean"
       },
       "includeUnlisted": {
         "type": "boolean"
@@ -129,6 +146,9 @@
       },
       "maxRecursiveRenderDepth": {
         "type": "number"
+      },
+      "tableIdColumnName": {
+        "type": "string"
       }
     }
   }

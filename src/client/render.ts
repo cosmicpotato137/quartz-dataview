@@ -315,13 +315,35 @@ type ListItem = Record<string, any>;
 
 const listId = (item: ListItem) => `${item.path}:${item.line}`;
 
-/** Items whose parent is not part of the set; the rest render under their parents. */
-function rootItems(items: ListItem[]): ListItem[] {
-  const ids = new Set(items.map(listId));
-  return items.filter(
+/** Every item under `item` (inclusive), by id. */
+function enumerateChildren(item: ListItem, output: Map<string, ListItem>) {
+  if (!output.has(listId(item))) output.set(listId(item), item);
+  for (const child of toArray(item.children as Iterable<ListItem>))
+    enumerateChildren(child, output);
+}
+
+function replaceChildren(elements: ListItem[], lookup: Map<string, ListItem>): ListItem[] {
+  return elements.map((element) => {
+    element.children = replaceChildren(toArray(element.children as Iterable<ListItem>), lookup);
+    return lookup.get(listId(element)) ?? element;
+  });
+}
+
+/**
+ * Dataview's nestItems: items whose parent is shown (directly or as a descendant of another
+ * item) render under it rather than again at the top level.
+ */
+export function nestItems(raw: ListItem[]): ListItem[] {
+  const elements = new Map<string, ListItem>();
+  for (const item of raw) elements.set(listId(item), item);
+  for (const item of raw) enumerateChildren(item, elements);
+  const roots = raw.filter(
     (item) =>
-      item.parent === undefined || item.parent === null || !ids.has(`${item.path}:${item.parent}`),
+      item.parent === undefined ||
+      item.parent === null ||
+      !elements.has(`${item.path}:${item.parent}`),
   );
+  return replaceChildren(roots, elements);
 }
 
 function renderTaskItems(container: HTMLElement, items: ListItem[], ctx: RenderContext) {
@@ -330,7 +352,7 @@ function renderTaskItems(container: HTMLElement, items: ListItem[], ctx: RenderC
     return;
   }
   const ul = el(container, "ul", "contains-task-list");
-  for (const item of rootItems(items)) {
+  for (const item of nestItems(items)) {
     let li: HTMLLIElement;
     if (item.task) {
       const checked = item.status !== " ";
