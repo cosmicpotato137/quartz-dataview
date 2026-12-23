@@ -12,6 +12,7 @@
  * - `plugins.getPlugin("dataview")` and `getPlugin("js-engine")` return the APIs this plugin
  *   provides; other plugins are absent.
  */
+import moment from "moment";
 import { Component } from "./api";
 import { renderMarkdownBlock } from "./markdown";
 import { getExtension, getFileName, getFileTitle, getParentFolder } from "./normalize";
@@ -584,6 +585,8 @@ export function createObsidianModule(getVault: () => Vault | undefined) {
       isSafari: /^((?!chrome|android).)*safari/i.test(ua),
     },
     normalizePath,
+    /** Obsidian re-exports moment.js (and also makes it a global, see runtime.ts). */
+    moment,
     setIcon: () => {},
     debounce<T extends (...args: any[]) => unknown>(fn: T, timeout = 0) {
       let timer: ReturnType<typeof setTimeout> | undefined;

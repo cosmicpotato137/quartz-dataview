@@ -58,6 +58,7 @@
     "luxon": "^3.7.2",
     "marked": "^18.0.0",
     "mdast-util-to-string": "^4.0.0",
+    "moment": "^2.31.0",
     "prettier": "^3.6.2",
     "rehype-stringify": "^10.0.1",
     "remark-frontmatter": "^5.0.0",

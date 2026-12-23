@@ -1,9 +1,47 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installObsidianShims } from "../src/client/obsidian-dom";
 import { render } from "../src/client/runtime";
 import { CONFIG, fetchMock, placeholder, run, setup } from "./fixtures";
 
 beforeEach(setup);
+
+describe("onNodeInserted", () => {
+  type ObsidianElement = HTMLElement & {
+    onNodeInserted(listener: () => void, once?: boolean): () => void;
+  };
+  // Browsers fire this when the element is rendered; happy-dom runs no CSS animations.
+  const animationStart = (target: Element, animationName = "node-inserted") =>
+    target.dispatchEvent(new AnimationEvent("animationstart", { animationName, bubbles: true }));
+
+  it("calls the listener each time the element is rendered, until stopped", () => {
+    installObsidianShims();
+    const el = document.createElement("div") as unknown as ObsidianElement;
+    const child = el.appendChild(document.createElement("span"));
+    const calls: string[] = [];
+    const stopEvery = el.onNodeInserted(() => calls.push("every"));
+    el.onNodeInserted(() => calls.push("once"), true);
+    expect(document.head.querySelector("style[spa-preserve]")!.textContent).toContain(
+      "@keyframes node-inserted",
+    );
+    expect(el.classList.contains("node-insert-event")).toBe(true);
+
+    document.body.appendChild(el);
+    animationStart(el);
+    animationStart(el, "fade-in");
+    animationStart(child);
+    animationStart(el);
+    expect(calls).toEqual(["every", "once", "every"]);
+    // The `once` listener has stopped; the other one still needs the class.
+    expect(el.classList.contains("node-insert-event")).toBe(true);
+
+    stopEvery();
+    stopEvery();
+    animationStart(el);
+    expect(calls).toEqual(["every", "once", "every"]);
+    expect(el.classList.contains("node-insert-event")).toBe(false);
+  });
+});
 
 describe("dataviewjs blocks", () => {
   it("runs a script loaded with eval(await dv.io.load(...))", async () => {
@@ -224,6 +262,16 @@ describe("Obsidian app shim", () => {
     expect(el.querySelector("strong")!.textContent).toBe("bold");
     expect(el.querySelector('a[href="/projects/beta"]')).not.toBeNull();
     expect(el.querySelector(":scope > p")!.textContent).toBe("2024 48 true boolean");
+  });
+
+  it("provides moment.js as obsidian.moment and as a global, as Obsidian does", async () => {
+    const el = await run(`
+      const day = obsidian.moment("2026-12-05", "YYYY-MM-DD", true);
+      dv.paragraph([obsidian.moment === moment, obsidian.moment([2026, 11, 1]).format("MMMM"),
+        day.isValid(), day.add(1, "month").format("YYYY-MM-DD"),
+        moment("2026-13-05", "YYYY-MM-DD", true).isValid()].join("|"));
+    `);
+    expect(el.textContent).toBe("true|December|true|2027-01-05|false");
   });
 
   it("gives view scripts the global app, as in Obsidian", async () => {

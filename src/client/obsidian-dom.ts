@@ -93,6 +93,54 @@ function withParent(o: DomElementInfo | string | undefined, parent?: Node) {
   return info;
 }
 
+/**
+ * `onNodeInserted` relies on a CSS animation: browsers start it (and fire `animationstart`)
+ * whenever an element with it gets rendered — when it is added to the page, and again when it
+ * is shown after `display: none`. These are the names Obsidian uses.
+ */
+const INSERT_CLASS = "node-insert-event";
+const INSERT_ANIMATION = "node-inserted";
+let insertStyle: HTMLStyleElement | undefined;
+/** Listeners per element, so removing one keeps the class for the others. */
+const insertListeners = new WeakMap<Element, number>();
+
+function ensureInsertStyle() {
+  if (insertStyle?.isConnected) return;
+  insertStyle ??= document.createElement("style");
+  // Quartz's SPA navigation replaces <head> children unless they are marked spa-preserve.
+  insertStyle.setAttribute("spa-preserve", "");
+  insertStyle.textContent =
+    `@keyframes ${INSERT_ANIMATION}{from{opacity:.99}to{opacity:1}}` +
+    `.${INSERT_CLASS}{animation-duration:1ms;animation-name:${INSERT_ANIMATION}}`;
+  document.head.appendChild(insertStyle);
+}
+
+/** Obsidian's `el.onNodeInserted(listener, once)`: returns a function that stops listening. */
+function onNodeInserted(this: HTMLElement, listener: () => unknown, once = false): () => void {
+  ensureInsertStyle();
+  let active = true;
+  const onStart = (ev: Event) => {
+    if (ev.target !== this || (ev as AnimationEvent).animationName !== INSERT_ANIMATION) return;
+    if (once) stop();
+    listener();
+  };
+  const stop = () => {
+    if (!active) return;
+    active = false;
+    this.removeEventListener("animationstart", onStart);
+    const left = (insertListeners.get(this) ?? 1) - 1;
+    if (left > 0) insertListeners.set(this, left);
+    else {
+      insertListeners.delete(this);
+      this.classList.remove(INSERT_CLASS);
+    }
+  };
+  this.addEventListener("animationstart", onStart);
+  insertListeners.set(this, (insertListeners.get(this) ?? 0) + 1);
+  this.classList.add(INSERT_CLASS);
+  return stop;
+}
+
 let installed = false;
 
 export function installObsidianShims() {
@@ -243,6 +291,15 @@ export function installObsidianShims() {
   define(html, "onClickEvent", function (this: HTMLElement, listener: (ev: MouseEvent) => unknown) {
     this.addEventListener("click", listener);
   });
+  define(html, "onNodeInserted", onNodeInserted);
+  // The site has a single window, so elements never move to another one.
+  define(
+    html,
+    "onWindowMigrated",
+    function (this: HTMLElement, _listener: (win: Window) => unknown) {
+      return () => {};
+    },
+  );
 
   // Global builders: create detached elements.
   const g = window as unknown as Record<string, unknown>;

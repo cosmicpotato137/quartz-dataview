@@ -79,6 +79,7 @@ async function loadContext(config: RuntimeConfig): Promise<ApiContext> {
       w.app = Object.assign(app, { __quartzDataview: true });
     }
     if (!("Notice" in w)) w.Notice = Notice;
+    if (!("moment" in w)) w.moment = obsidianModule().moment;
   }
 
   // Dataview's global API, and the plugins the site provides through `app.plugins`.

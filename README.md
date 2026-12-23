@@ -125,7 +125,8 @@ and inline queries inside that markdown run too, so a script can render a ` ```d
   `dv.io.load`, `dv.io.csv`, `dv.io.normalize`, and `dv.func`.
 - Queries: see [Dataview queries](#dataview-queries-dql).
 - Obsidian's DOM helpers that scripts commonly use: `el.createEl`, `createDiv`, `createSpan`,
-  `empty`, `setText`, `addClass`, `setAttr`, global `createEl`, `"…".contains`, `[].first()`, …
+  `empty`, `setText`, `addClass`, `setAttr`, `onNodeInserted`, global `createEl`,
+  `"…".contains`, `[].first()`, …
 
 Output uses Dataview's markup and class names (`table-view-table`, `task-list-item`, …), styled
 with the Quartz theme variables.
@@ -152,11 +153,13 @@ freely. With `obsidianShims` (on by default) the published site provides a read-
   - `app.plugins.getPlugin("dataview")` / `getPlugin("js-engine")` return the APIs above; other
     plugins are absent. `app.internalPlugins` is empty.
 - **`Notice`** shows a toast.
+- **`moment`** (global, and `obsidian.moment`): moment.js, as Obsidian bundles it. Only the
+  English locale is included.
 - **Names Dataview's bundle puts in scope** for `eval`'d code in Obsidian: `DateTime`, `Duration`,
   `Interval` and the other luxon classes, `Link`, `Values`, `Widgets`, `Groupings`, `DataArray`,
   and `obsidian` (`Notice`, `TFile`, `TFolder`, `Component`,
-  `MarkdownRenderer.render`/`renderMarkdown`, `Platform`, `normalizePath`, `requestUrl`,
-  `sanitizeHTMLToDom`, `getAllTags`, `debounce`). As in Obsidian, these scope names reach
+  `MarkdownRenderer.render`/`renderMarkdown`, `Platform`, `normalizePath`, `moment`,
+  `requestUrl`, `sanitizeHTMLToDom`, `getAllTags`, `debounce`). As in Obsidian, these scope names reach
   blocks and `eval`'d scripts but not `dv.view` scripts, which see only globals such as `app`.
 - **Obsidian's CSS variables** (`--text-muted`, `--background-primary`,
   `--interactive-accent`, …) map onto Quartz's colours, so inline styles written for Obsidian
@@ -164,7 +167,7 @@ freely. With `obsidianShims` (on by default) the published site provides a read-
 
 ## Not supported
 
-- Writing to the vault, `moment`, and other plugins' APIs (e.g. `window.renderChart` from the
+- Writing to the vault, and other plugins' APIs (e.g. `window.renderChart` from the
   Charts plugin). With `obsidianShims: false`, `dv.app` and JS Engine's `app` / `obsidian`
   throw an explanatory error.
 - Loading notes' markdown with `dv.io.load` (Quartz does not publish note sources) or any file

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `moment` (moment.js, as Obsidian bundles it) is available as a global and as
+  `obsidian.moment` when `obsidianShims` is on.
+- `el.onNodeInserted(listener, once)` calls the listener whenever the element is rendered (added
+  to the page, or shown again), as in Obsidian; `el.onWindowMigrated` is accepted and never fires.
+
 ## 0.3.0
 
 - Dataview queries (DQL): ` ```dataview ` blocks (`TABLE`, `LIST`, `TASK`, `CALENDAR` with
