@@ -41,6 +41,7 @@ export function parseCsv(content: string): DataObject[] {
   );
   const [header, ...body] = data;
   if (!header) return [];
+  const canonical = header.map(canonicalizeVarName);
   return body.map((cells) => {
     const result: DataObject = {};
     header.forEach((key, index) => {
@@ -51,7 +52,7 @@ export function parseCsv(content: string): DataObject[] {
       else if (/^(true|false)$/i.test(raw.trim())) value = raw.trim().toLowerCase() === "true";
       else value = parseFrontmatter(raw);
       result[key] = value;
-      result[canonicalizeVarName(key)] = value;
+      result[canonical[index]!] = value;
     });
     return result;
   });

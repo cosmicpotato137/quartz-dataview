@@ -5,16 +5,18 @@
  * src/ui/views/{table,list,task,calendar,inline}-view.
  */
 import { DateTime, Info } from "luxon";
+import { escapeHTML } from "@quartz-community/utils/escape";
 import {
+  el,
+  renderErrorCode,
   renderErrorMessage,
   renderErrorPre,
-  renderLit,
+  renderListView,
   renderTableView,
   renderTaskView,
   renderValue,
   type RenderContext,
 } from "../render";
-import { escapeHtml } from "../markdown";
 import { getFileTitle } from "../normalize";
 import type { Link } from "../value";
 import {
@@ -28,13 +30,6 @@ import {
 import { parseField, parseQuery } from "./parse";
 
 export type DqlContext = QueryEnvironment & RenderContext;
-
-const el = <K extends keyof HTMLElementTagNameMap>(parent: Node, tag: K, cls?: string) => {
-  const element = document.createElement(tag);
-  if (cls) element.className = cls;
-  parent.appendChild(element);
-  return element;
-};
 
 /** Run a DQL query and render its view into `container`. */
 export async function renderQuery(
@@ -65,8 +60,7 @@ export async function renderQuery(
         renderErrorMessage(container, "Dataview: No results to show for list query.");
         return;
       }
-      const ul = el(container, "ul", "dataview list-view-ul");
-      for (const item of result.value.data) renderLit(item, el(ul, "li"), origin, ctx);
+      renderListView(container, result.value.data, origin, ctx);
       return;
     }
     case "task": {
@@ -99,8 +93,7 @@ export function renderInlineQuery(
   const parsed = parseField(expression);
   const result = parsed.successful ? executeInline(parsed.value, ctx, origin) : parsed;
   if (!result.successful) {
-    const error = el(container, "code", "dataview dataview-error");
-    error.textContent = `Dataview (for inline query '${expression}'): ${result.error}`;
+    renderErrorCode(container, `Dataview (for inline query '${expression}'): ${result.error}`);
     return;
   }
   container.classList.add("dataview-inline-query");
@@ -179,9 +172,9 @@ function renderCalendar(
           const path = ctx.vault.resolve(link.path) ?? link.path;
           dots.insertAdjacentHTML(
             "beforeend",
-            `<a href="${escapeHtml(ctx.vault.pageUrl(path))}" class="internal internal-link dataview-calendar-dot" data-slug="${escapeHtml(
+            `<a href="${escapeHTML(ctx.vault.pageUrl(path))}" class="internal internal-link dataview-calendar-dot" data-slug="${escapeHTML(
               ctx.vault.slugOf(path),
-            )}" title="${escapeHtml(link.display ?? getFileTitle(path))}" aria-label="${escapeHtml(
+            )}" title="${escapeHTML(link.display ?? getFileTitle(path))}" aria-label="${escapeHTML(
               link.display ?? getFileTitle(path),
             )}"></a>`,
           );

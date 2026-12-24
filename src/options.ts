@@ -35,7 +35,9 @@ export interface DataviewOptions extends Partial<QuerySettings> {
   obsidianShims?: boolean;
 }
 
-export interface ResolvedOptions extends RuntimeOptions {
+export interface ResolvedOptions {
+  /** What the browser runtime needs too. */
+  runtime: RuntimeOptions;
   includeUnlisted: boolean;
   excludeProperties: Set<string>;
   indexLists: boolean;
@@ -57,33 +59,21 @@ export function resolveOptions(opts: DataviewOptions | undefined): ResolvedOptio
   }
 
   return {
-    enableDataview: o.enableDataview ?? true,
-    enableInlineDataview: o.enableInlineDataview ?? true,
-    inlineQueryPrefix: o.inlineQueryPrefix ?? "=",
-    enableDataviewJs: o.enableDataviewJs ?? true,
-    dataviewJsKeyword: o.dataviewJsKeyword ?? "dataviewjs",
-    enableInlineDataviewJs: o.enableInlineDataviewJs ?? true,
-    inlineJsQueryPrefix: o.inlineJsQueryPrefix ?? "$=",
-    enableJsEngine: o.enableJsEngine ?? true,
+    runtime: {
+      enableDataview: o.enableDataview ?? true,
+      enableInlineDataview: o.enableInlineDataview ?? true,
+      inlineQueryPrefix: o.inlineQueryPrefix ?? "=",
+      enableDataviewJs: o.enableDataviewJs ?? true,
+      dataviewJsKeyword: o.dataviewJsKeyword ?? "dataviewjs",
+      enableInlineDataviewJs: o.enableInlineDataviewJs ?? true,
+      inlineJsQueryPrefix: o.inlineJsQueryPrefix ?? "$=",
+      enableJsEngine: o.enableJsEngine ?? true,
+    },
     includeUnlisted: o.includeUnlisted ?? false,
     excludeProperties: new Set([...ALWAYS_EXCLUDED, ...(o.excludeProperties ?? [])]),
     indexLists: o.indexLists ?? true,
     indexInlineFields: o.indexInlineFields ?? true,
     obsidianShims: o.obsidianShims ?? true,
     settings,
-  };
-}
-
-/** The options the browser runtime needs. */
-export function runtimeOptions(opts: ResolvedOptions): RuntimeOptions {
-  return {
-    enableDataview: opts.enableDataview,
-    enableInlineDataview: opts.enableInlineDataview,
-    inlineQueryPrefix: opts.inlineQueryPrefix,
-    enableDataviewJs: opts.enableDataviewJs,
-    dataviewJsKeyword: opts.dataviewJsKeyword,
-    enableInlineDataviewJs: opts.enableInlineDataviewJs,
-    inlineJsQueryPrefix: opts.inlineJsQueryPrefix,
-    enableJsEngine: opts.enableJsEngine,
   };
 }

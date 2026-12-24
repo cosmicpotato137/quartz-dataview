@@ -9,10 +9,12 @@
  * without code from that plugin.
  */
 import { DateTime } from "luxon";
+import { escapeHTML } from "@quartz-community/utils/escape";
+import { isAbsoluteURL } from "@quartz-community/utils/path";
 import { Component } from "../api";
 import type { ApiContext } from "../api";
-import { calloutHtml, escapeHtml } from "../markdown";
-import { TFile, type ObsidianApp } from "../obsidian-app";
+import { calloutHtml, renderMarkdownBlock } from "../markdown";
+import { TFile, getAllTags, type ObsidianApp } from "../obsidian-app";
 import { AbstractMarkdownElement, MarkdownAPI, MarkdownBuilder, MarkdownString } from "./markdown";
 import { PromptAPI } from "./prompt";
 
@@ -131,13 +133,13 @@ const MESSAGE_CALLOUT: Record<string, string> = {
 };
 
 /** A message as a Quartz callout. */
-export function renderMessage(container: HTMLElement, wrapper: MessageWrapper) {
+function renderMessage(container: HTMLElement, wrapper: MessageWrapper) {
   const { type, title, content, code } = wrapper.message;
   const body =
-    (content ? `<p>${escapeHtml(content)}</p>` : "") +
-    (code ? `<pre class="language-none"><code>${escapeHtml(code)}</code></pre>` : "");
+    (content ? `<p>${escapeHTML(content)}</p>` : "") +
+    (code ? `<pre class="language-none"><code>${escapeHTML(code)}</code></pre>` : "");
   const holder = document.createElement("div");
-  holder.innerHTML = calloutHtml(MESSAGE_CALLOUT[type] ?? "note", escapeHtml(title), body);
+  holder.innerHTML = calloutHtml(MESSAGE_CALLOUT[type] ?? "note", escapeHTML(title), body);
   const callout = holder.firstElementChild as HTMLElement;
   callout.classList.add("js-engine-message", `js-engine-message-mod-${type}`);
   container.appendChild(callout);
@@ -164,12 +166,7 @@ export class ResultRenderer {
     }
     if (value instanceof AbstractMarkdownElement) value = value.toMarkdown();
     if (value instanceof MarkdownString) {
-      await new MarkdownString(value.content, this.env.ctx).render(
-        this.env.app,
-        this.container,
-        this.sourcePath,
-        this.component,
-      );
+      renderMarkdownBlock(value.content, this.container, this.env.ctx.vault, this.sourcePath);
       return;
     }
     if (value instanceof MessageWrapper) {
@@ -223,7 +220,7 @@ export class ReactiveComponent {
         MessageType.ERROR,
         "Failed to execute JS",
         `Failed to execute JS during reactive execution in execution "${this.api.instanceId.id}"`,
-        e instanceof Error ? (e.stack ?? String(e)) : String(e),
+        stackOf(e),
       );
     }
     await this.renderer?.render(result);
@@ -239,15 +236,6 @@ export class ReactiveComponent {
 }
 
 // ------------------------------------------------------------------------------------- links
-
-const isUrl = (s: string) => {
-  try {
-    new URL(s);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 const WIKI_LINK = /^(!)?\[\[([^{}[\]#^|:?]*)(?:#([^[\]#|^:]*))?(?:\|([^[\]]*))?\]\]$/;
 const MD_LINK = /^(!)?\[([^[\]]*)\]\(([^()]*)\)$/;
@@ -265,7 +253,7 @@ export class MarkdownLink {
     const wiki = WIKI_LINK.exec(str);
     if (wiki) return new MarkdownLink(!!wiki[1], wiki[2]!, wiki[3], wiki[4], true);
     const md = MD_LINK.exec(str);
-    if (md) return new MarkdownLink(!!md[1], md[3]!, undefined, md[2], !isUrl(md[3]!));
+    if (md) return new MarkdownLink(!!md[1], md[3]!, undefined, md[2], !isAbsoluteURL(md[3]!));
     return undefined;
   }
 
@@ -298,9 +286,7 @@ type FileCache = ReturnType<ObsidianApp["metadataCache"]["getFileCache"]>;
 function tagsOf(cache: FileCache): { tags: string[]; frontmatterTags: string[] } {
   const fm = (cache?.frontmatter as { tags?: unknown } | undefined)?.tags;
   const frontmatterTags = (Array.isArray(fm) ? fm : fm ? [fm] : []).map(String);
-  const tags = new Set<string>(frontmatterTags.map((t) => "#" + t.replace(/^#/, "")));
-  for (const t of cache?.tags ?? []) tags.add(t.tag);
-  return { tags: [...tags], frontmatterTags };
+  return { tags: [...new Set(getAllTags(cache))], frontmatterTags };
 }
 
 /** `engine.query`: run a function over every note. */
@@ -526,10 +512,6 @@ export class InternalAPI {
     return file;
   }
 
-  private metadata(file: TFile | undefined) {
-    return file ? (this.env.app.metadataCache.getFileCache(file) ?? undefined) : undefined;
-  }
-
   async executeFile(
     path: string,
     params: Omit<EngineExecutionParams, "code" | "context"> & { context?: ExecutionContext },
@@ -558,23 +540,11 @@ export class InternalAPI {
   }
 
   async getContextForFile(path: string): Promise<ExecutionContext> {
-    const file = this.file(path);
-    return {
-      executionSource: ExecutionSource.MarkdownCodeBlock,
-      file,
-      metadata: this.metadata(file),
-      block: undefined,
-    };
+    return codeBlockContext(this.env.app, this.file(path));
   }
 
   async getContextForMarkdownCodeBlock(path: string): Promise<ExecutionContext> {
-    const file = this.fileWithExtension(path, "md", false);
-    return {
-      executionSource: ExecutionSource.MarkdownCodeBlock,
-      file,
-      metadata: this.metadata(file),
-      block: undefined,
-    };
+    return codeBlockContext(this.env.app, this.fileWithExtension(path, "md", false));
   }
 
   async getContextForMarkdownCallingJSFile(markdownPath: string, jsPath: string) {
@@ -582,14 +552,18 @@ export class InternalAPI {
     return {
       executionSource: ExecutionSource.MarkdownCallingJSFile,
       file,
-      metadata: this.metadata(file),
+      metadata: fileMetadata(this.env.app, file),
       jsFile: this.fileWithExtension(jsPath, "js", true),
     } as ExecutionContext;
   }
 
   async getContextForMarkdownOther(path: string): Promise<ExecutionContext> {
     const file = this.fileWithExtension(path, "md", false);
-    return { executionSource: ExecutionSource.MarkdownOther, file, metadata: this.metadata(file) };
+    return {
+      executionSource: ExecutionSource.MarkdownOther,
+      file,
+      metadata: fileMetadata(this.env.app, file),
+    };
   }
 
   async getContextForJSFile(path: string): Promise<ExecutionContext> {
@@ -654,7 +628,7 @@ export class JsEngineAPI {
     if (!resolved || resolved.toLowerCase() !== wanted.toLowerCase() || !vault.isFile(resolved)) {
       throw new Error(`engine.importJs: '${path}' is not among the published files.`);
     }
-    return import(/* @vite-ignore */ new URL(vault.fileUrl(resolved), vault.root).href);
+    return import(/* @vite-ignore */ vault.absoluteUrl(vault.fileUrl(resolved)));
   }
 
   getPlugin(pluginId: string): unknown {
@@ -679,6 +653,20 @@ export class JsEngineAPI {
   }
 }
 
+function fileMetadata(app: ObsidianApp, file: TFile | undefined) {
+  return file ? (app.metadataCache.getFileCache(file) ?? undefined) : undefined;
+}
+
+/** The context of a markdown code block in `file`. */
+function codeBlockContext(app: ObsidianApp, file: TFile | undefined): ExecutionContext {
+  return {
+    executionSource: ExecutionSource.MarkdownCodeBlock,
+    file,
+    metadata: fileMetadata(app, file),
+    block: undefined,
+  };
+}
+
 /** Run a ` ```js-engine ` placeholder: execute the block and render what it returns. */
 export async function runJsEngineBlock(
   env: JsEngineEnv,
@@ -691,13 +679,7 @@ export async function runJsEngineBlock(
   el.classList.add("js-engine-execution-render-child");
   try {
     const file = env.app.vault.getAbstractFileByPath(path);
-    const tfile = file instanceof TFile ? file : undefined;
-    const context: ExecutionContext = {
-      executionSource: ExecutionSource.MarkdownCodeBlock,
-      file: tfile,
-      metadata: tfile ? (env.app.metadataCache.getFileCache(tfile) ?? undefined) : undefined,
-      block: undefined,
-    };
+    const context = codeBlockContext(env.app, file instanceof TFile ? file : undefined);
     const execution = await execute(env, { code, context, component, container: el });
     await new ResultRenderer(env, el, path, component).render(execution.result);
   } catch (e) {

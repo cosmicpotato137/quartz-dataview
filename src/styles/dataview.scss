@@ -156,6 +156,21 @@ pre.dataview.dataview-error {
   white-space: pre-wrap;
 }
 
+// `el.onNodeInserted(...)`: the animation's start is the "inserted" event.
+@keyframes node-inserted {
+  from {
+    opacity: 0.99;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.node-insert-event {
+  animation-duration: 1ms;
+  animation-name: node-inserted;
+}
+
 // CALENDAR queries.
 .dataview.dataview-calendar {
   max-width: 28rem;

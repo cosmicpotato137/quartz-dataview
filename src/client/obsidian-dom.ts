@@ -21,7 +21,7 @@ export interface DomElementInfo {
 type Callback<T> = (el: T) => void;
 
 function define(target: object, name: string, value: unknown) {
-  if (Object.prototype.hasOwnProperty.call(target, name) || name in target) return;
+  if (name in target) return;
   Object.defineProperty(target, name, {
     value,
     configurable: true,
@@ -38,17 +38,18 @@ function setText(el: Node, text: string | DocumentFragment) {
   }
 }
 
-function applyInfo(el: Element, o: DomElementInfo | string | undefined) {
+function setAttr(el: Element, name: string, value: string | number | boolean | null) {
+  if (value === null || value === undefined) el.removeAttribute(name);
+  else el.setAttribute(name, String(value));
+}
+
+/** Apply Obsidian's DomElementInfo (`cls`, `attr`, `text`, …) to an element. */
+export function applyInfo(el: Element, o: DomElementInfo | string | undefined) {
   if (o === undefined || o === null) return;
   if (typeof o === "string") o = { cls: o };
   if (o.cls) el.className = Array.isArray(o.cls) ? o.cls.join(" ") : o.cls;
   if (o.text !== undefined && o.text !== null) setText(el, o.text);
-  if (o.attr) {
-    for (const [key, value] of Object.entries(o.attr)) {
-      if (value === null || value === undefined) el.removeAttribute(key);
-      else el.setAttribute(key, String(value));
-    }
-  }
+  if (o.attr) for (const [key, value] of Object.entries(o.attr)) setAttr(el, key, value);
   if (o.title !== undefined) el.setAttribute("title", o.title);
   const any = el as unknown as Record<string, unknown>;
   if (o.value !== undefined && "value" in el) any.value = o.value;
@@ -61,30 +62,37 @@ function applyInfo(el: Element, o: DomElementInfo | string | undefined) {
   }
 }
 
-/** Obsidian's global `createEl`: build, apply info, attach to `o.parent`, then run the callback. */
-function createElement<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
+/** Obsidian's global `createEl`: apply info, attach to `o.parent`, then run the callback. */
+function build<E extends Element>(
+  el: E,
   o?: DomElementInfo | string,
-  callback?: Callback<HTMLElementTagNameMap[K]>,
+  callback?: Callback<E>,
   parent?: Node,
-): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
+): E {
   applyInfo(el, withParent(o, parent));
   callback?.(el);
   return el;
 }
 
-function createSvgElement(
+const createElement = <K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  o?: DomElementInfo | string,
+  callback?: Callback<HTMLElementTagNameMap[K]>,
+  parent?: Node,
+) => build(document.createElement(tag), o, callback, parent);
+
+const createSvgElement = (
   tag: string,
   o?: DomElementInfo | string,
   callback?: Callback<SVGElement>,
   parent?: Node,
-) {
-  const el = document.createElementNS("http://www.w3.org/2000/svg", tag) as SVGElement;
-  applyInfo(el, withParent(o, parent));
-  callback?.(el);
-  return el;
-}
+) =>
+  build(
+    document.createElementNS("http://www.w3.org/2000/svg", tag) as SVGElement,
+    o,
+    callback,
+    parent,
+  );
 
 /** `node.createEl(tag, o)` is `createEl(tag, { parent: node, ...o })`. */
 function withParent(o: DomElementInfo | string | undefined, parent?: Node) {
@@ -94,30 +102,17 @@ function withParent(o: DomElementInfo | string | undefined, parent?: Node) {
 }
 
 /**
- * `onNodeInserted` relies on a CSS animation: browsers start it (and fire `animationstart`)
- * whenever an element with it gets rendered — when it is added to the page, and again when it
- * is shown after `display: none`. These are the names Obsidian uses.
+ * `onNodeInserted` relies on a CSS animation (in dataview.scss): browsers start it (and fire
+ * `animationstart`) whenever an element with it gets rendered — when it is added to the page,
+ * and again when it is shown after `display: none`. These are the names Obsidian uses.
  */
 const INSERT_CLASS = "node-insert-event";
 const INSERT_ANIMATION = "node-inserted";
-let insertStyle: HTMLStyleElement | undefined;
 /** Listeners per element, so removing one keeps the class for the others. */
 const insertListeners = new WeakMap<Element, number>();
 
-function ensureInsertStyle() {
-  if (insertStyle?.isConnected) return;
-  insertStyle ??= document.createElement("style");
-  // Quartz's SPA navigation replaces <head> children unless they are marked spa-preserve.
-  insertStyle.setAttribute("spa-preserve", "");
-  insertStyle.textContent =
-    `@keyframes ${INSERT_ANIMATION}{from{opacity:.99}to{opacity:1}}` +
-    `.${INSERT_CLASS}{animation-duration:1ms;animation-name:${INSERT_ANIMATION}}`;
-  document.head.appendChild(insertStyle);
-}
-
 /** Obsidian's `el.onNodeInserted(listener, once)`: returns a function that stops listening. */
 function onNodeInserted(this: HTMLElement, listener: () => unknown, once = false): () => void {
-  ensureInsertStyle();
   let active = true;
   const onStart = (ev: Event) => {
     if (ev.target !== this || (ev as AnimationEvent).animationName !== INSERT_ANIMATION) return;
@@ -143,8 +138,12 @@ function onNodeInserted(this: HTMLElement, listener: () => unknown, once = false
 
 let installed = false;
 
-export function installObsidianShims() {
-  if (installed || typeof window === "undefined") return;
+/** Install the shims, plus `globals` (Obsidian's other globals) where they are missing. */
+export function installObsidianShims(globals: Record<string, unknown> = {}) {
+  if (typeof window === "undefined") return;
+  const g = window as unknown as Record<string, unknown>;
+  for (const [name, value] of Object.entries(globals)) define(g, name, value);
+  if (installed) return;
   installed = true;
 
   // Builders on any node that can hold children (elements and fragments).
@@ -234,18 +233,14 @@ export function installObsidianShims() {
     el,
     "setAttr",
     function (this: Element, name: string, value: string | number | boolean | null) {
-      if (value === null || value === undefined) this.removeAttribute(name);
-      else this.setAttribute(name, String(value));
+      setAttr(this, name, value);
     },
   );
   define(
     el,
     "setAttrs",
     function (this: Element, attrs: Record<string, string | number | boolean | null>) {
-      for (const [name, value] of Object.entries(attrs)) {
-        if (value === null || value === undefined) this.removeAttribute(name);
-        else this.setAttribute(name, String(value));
-      }
+      for (const [name, value] of Object.entries(attrs)) setAttr(this, name, value);
     },
   );
   define(el, "getAttr", function (this: Element, name: string) {
@@ -302,7 +297,6 @@ export function installObsidianShims() {
   );
 
   // Global builders: create detached elements.
-  const g = window as unknown as Record<string, unknown>;
   define(g, "createEl", (tag: string, o?: DomElementInfo | string, cb?: Callback<HTMLElement>) =>
     createElement(tag as "div", o, cb),
   );

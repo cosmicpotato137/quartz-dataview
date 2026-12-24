@@ -4,16 +4,17 @@
  * and %%comments%%. Links point at the Quartz pages they resolve to.
  */
 import { Marked, type Tokens, type TokenizerAndRendererExtension } from "marked";
+import { escapeHTML } from "@quartz-community/utils/escape";
 import { slugTag } from "@quartz-community/utils/path";
 import { blockKind, inlineKind } from "../shared/languages";
 import {
-  BLOCK_CLASSES,
-  INLINE_CLASSES,
+  PENDING_SELECTOR,
+  placeholderShape,
   type PlaceholderKind,
   type RuntimeOptions,
 } from "../shared/types";
 import { getExtension } from "./normalize";
-import { parseInnerLink } from "./parse";
+import { TAG_CHARS, parseInnerLink } from "./parse";
 import type { Vault } from "./vault";
 
 const IMAGE_EXTENSIONS = new Set([
@@ -31,15 +32,6 @@ const IMAGE_EXTENSIONS = new Set([
 ]);
 
 export const isImagePath = (path: string) => IMAGE_EXTENSIONS.has(getExtension(path).toLowerCase());
-
-const ESCAPES: Record<string, string> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&#39;",
-};
-export const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ESCAPES[c]!);
 
 /** The page being rendered for; set for the duration of one synchronous parse. */
 let current: { vault: Vault; origin: string } | undefined;
@@ -67,13 +59,10 @@ function placeholderHtml(
   code: string,
   path: string,
 ): string {
-  const classes = inline
-    ? `${INLINE_CLASSES[kind as "dataview"]} dataview`
-    : `${BLOCK_CLASSES[kind]} block-language-${lang}`;
-  const tag = inline ? "span" : "div";
+  const { tag, classes } = placeholderShape(kind, inline, lang);
   return (
-    `<${tag} class="${escapeHtml(classes)}" data-dv-kind="${kind}"${inline ? ' data-dv-inline=""' : ""}` +
-    ` data-dv-path="${escapeHtml(path)}" data-dv-src="${escapeHtml(code)}"></${tag}>`
+    `<${tag} class="${escapeHTML(classes.join(" "))}" data-dv-kind="${kind}"${inline ? ' data-dv-inline=""' : ""}` +
+    ` data-dv-path="${escapeHTML(path)}" data-dv-src="${escapeHTML(code)}"></${tag}>`
   );
 }
 
@@ -85,7 +74,7 @@ export function imageDimensions(display?: string): [string?, string?] {
 
 export function imageHtml(src: string, alt: string, width?: string, height?: string): string {
   return (
-    `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}"` +
+    `<img src="${escapeHTML(src)}" alt="${escapeHTML(alt)}"` +
     (width ? ` width="${width}"` : "") +
     (height ? ` height="${height}"` : "") +
     ">"
@@ -93,7 +82,7 @@ export function imageHtml(src: string, alt: string, width?: string, height?: str
 }
 
 /** HTML for an internal link to a vault path (page or file), resolved like Obsidian does. */
-export function internalLinkHtml(
+function internalLinkHtml(
   vault: Vault,
   origin: string,
   target: string,
@@ -112,8 +101,8 @@ export function internalLinkHtml(
     slug = vault.slugOf(page);
   }
   const cls = "internal internal-link" + (alias ? " alias" : "");
-  const slugAttr = slug ? ` data-slug="${escapeHtml(slug)}"` : "";
-  return `<a href="${escapeHtml(href)}" class="${cls}"${slugAttr}>${labelHtml}</a>`;
+  const slugAttr = slug ? ` data-slug="${escapeHTML(slug)}"` : "";
+  return `<a href="${escapeHTML(href)}" class="${cls}"${slugAttr}>${labelHtml}</a>`;
 }
 
 function wikilinkHtml(embed: boolean, inner: string): string {
@@ -132,7 +121,7 @@ function wikilinkHtml(embed: boolean, inner: string): string {
     origin,
     link.path,
     link.subpath,
-    escapeHtml(label),
+    escapeHTML(label),
     !!link.display,
   );
 }
@@ -155,7 +144,7 @@ const wikilink: TokenizerAndRendererExtension = {
   },
 };
 
-const TAG = /^#([^\u2000-\u206F\u2E00-\u2E7F'!"#$%&()*+,.:;<=>?@^`{|}~[\]\\\s]+)/u;
+const TAG = new RegExp(`^#(${TAG_CHARS}+)`, "u");
 
 const tag: TokenizerAndRendererExtension = {
   name: "obsidianTag",
@@ -174,7 +163,7 @@ const tag: TokenizerAndRendererExtension = {
   renderer(token) {
     const slug = slugTag(token.tag as string);
     const href = current!.vault.siteUrl(`tags/${slug}`);
-    return `<a href="${escapeHtml(href)}" class="tag-link internal internal-link">${escapeHtml(slug)}</a>`;
+    return `<a href="${escapeHTML(href)}" class="tag-link internal internal-link">${escapeHTML(slug)}</a>`;
   },
 };
 
@@ -271,9 +260,9 @@ export function calloutHtml(
   const classes = ["callout", canonical];
   if (fold === "-") classes.push("is-collapsed");
   const attrs =
-    `class="${escapeHtml(classes.join(" "))}" data-callout="${escapeHtml(canonical)}"` +
+    `class="${escapeHTML(classes.join(" "))}" data-callout="${escapeHTML(canonical)}"` +
     (fold ? ' data-callout-fold=""' : "") +
-    (metadata ? ` data-callout-metadata="${escapeHtml(metadata)}"` : "");
+    (metadata ? ` data-callout-metadata="${escapeHTML(metadata)}"` : "");
   return (
     `<blockquote ${attrs}><div class="callout-title"><div class="callout-icon"></div>` +
     `<div class="callout-title-inner"><p>${titleHtml}</p></div>` +
@@ -295,7 +284,7 @@ md.use({
       const [, type = "note", metadata, fold, title] = m;
       const titleHtml = title
         ? (md.parseInline(title, { async: false }) as string)
-        : escapeHtml(type.charAt(0).toUpperCase() + type.slice(1).replace(/-/g, " "));
+        : escapeHTML(type.charAt(0).toUpperCase() + type.slice(1).replace(/-/g, " "));
       const body = md.parse(rest.join("\n"), { async: false }) as string;
       return calloutHtml(type, titleHtml, body, fold as "" | "+" | "-", metadata);
     },
@@ -312,12 +301,12 @@ md.use({
     },
     link(token: Tokens.Link) {
       const label = this.parser.parseInline(token.tokens);
-      const title = token.title ? ` title="${escapeHtml(token.title)}"` : "";
+      const title = token.title ? ` title="${escapeHTML(token.title)}"` : "";
       if (isExternal(token.href)) {
-        return `<a href="${escapeHtml(token.href)}" class="external external-link" rel="noopener noreferrer"${title}>${label}</a>`;
+        return `<a href="${escapeHTML(token.href)}" class="external external-link" rel="noopener noreferrer"${title}>${label}</a>`;
       }
       if (token.href.startsWith("#"))
-        return `<a href="${escapeHtml(token.href)}"${title}>${label}</a>`;
+        return `<a href="${escapeHTML(token.href)}"${title}>${label}</a>`;
       const [target, anchor] = splitHref(token.href);
       const { vault, origin } = current!;
       return internalLinkHtml(vault, origin, target, anchor, label, true);
@@ -333,7 +322,7 @@ md.use({
 });
 
 /** Render markdown to HTML for a page. */
-export function markdownToHtml(markdown: string, vault: Vault, origin: string): string {
+function markdownToHtml(markdown: string, vault: Vault, origin: string): string {
   current = { vault, origin };
   try {
     return md.parse(markdown, { async: false }) as string;
@@ -346,7 +335,7 @@ export function markdownToHtml(markdown: string, vault: Vault, origin: string): 
  * Make freshly inserted markdown work: collapsible callouts toggle (Quartz only binds those on
  * navigation), and code blocks / inline queries in it run.
  */
-export function activateMarkdown(root: HTMLElement) {
+function activateMarkdown(root: HTMLElement) {
   for (const callout of Array.from(
     root.querySelectorAll<HTMLElement>(".callout[data-callout-fold]"),
   )) {
@@ -361,7 +350,7 @@ export function activateMarkdown(root: HTMLElement) {
       content.style.gridTemplateRows = collapsed ? "0fr" : "1fr";
     });
   }
-  if (placeholderRunner && root.querySelector("[data-dv-kind]:not([data-dv-state])")) {
+  if (placeholderRunner && root.querySelector(PENDING_SELECTOR)) {
     placeholderRunner(root);
   }
 }

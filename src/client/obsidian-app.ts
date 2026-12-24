@@ -15,7 +15,7 @@
 import moment from "moment";
 import { Component } from "./api";
 import { renderMarkdownBlock } from "./markdown";
-import { getExtension, getFileName, getFileTitle, getParentFolder } from "./normalize";
+import { getExtension, getFileName, getFileTitle, getParentFolder, hashTag } from "./normalize";
 import { Values } from "./value";
 import type { Vault } from "./vault";
 import type { FileFetcher } from "./api";
@@ -131,10 +131,7 @@ const store = {
 class PageTexts {
   private texts: Promise<Map<string, string>> | undefined;
 
-  constructor(
-    private readonly vault: Vault,
-    private readonly root: URL,
-  ) {}
+  constructor(private readonly vault: Vault) {}
 
   private load(): Promise<Map<string, string>> {
     this.texts ??= (async () => {
@@ -143,9 +140,10 @@ class PageTexts {
         "return typeof fetchData !== 'undefined' ? fetchData : undefined",
       )() as Promise<unknown> | undefined;
       const data = (await (quartzIndex ??
-        fetch(new URL("static/contentIndex.json", this.root).href).then((r) =>
-          r.json(),
-        ))) as Record<string, any>;
+        fetch(this.vault.absoluteUrl("static/contentIndex.json")).then((r) => r.json()))) as Record<
+        string,
+        any
+      >;
       const entries =
         (data?.content && typeof data.content === "object" ? data.content : data) ?? {};
       const texts = new Map<string, string>();
@@ -169,8 +167,8 @@ class PageTexts {
 }
 
 /** Build the `app` object for a page's vault. */
-export function createApp(vault: Vault, files: FileFetcher, root: URL) {
-  const texts = new PageTexts(vault, root);
+export function createApp(vault: Vault, files: FileFetcher) {
+  const texts = new PageTexts(vault);
   const byPath = new Map<string, TAbstractFile>();
   const byLower = new Map<string, TAbstractFile>();
   const rootFolder = new TFolder(null, "/", "");
@@ -242,12 +240,11 @@ export function createApp(vault: Vault, files: FileFetcher, root: URL) {
 
   const urlOf = (file: TAbstractFile | string) => {
     const path = typeof file === "string" ? file : file.path;
-    const url = vault.isPage(path) ? vault.pageUrl(path) : vault.fileUrl(path);
-    return new URL(url, root).href;
+    return vault.absoluteUrl(vault.isPage(path) ? vault.pageUrl(path) : vault.fileUrl(path));
   };
 
   const navigate = (path: string, subpath?: string) => {
-    const url = new URL(vault.pageUrl(path, subpath), root);
+    const url = new URL(vault.absoluteUrl(vault.pageUrl(path, subpath)));
     const spa = (window as any).spaNavigate as
       ((url: URL, isBack?: boolean) => unknown) | undefined;
     if (typeof spa === "function") void spa(url, false);
@@ -372,10 +369,7 @@ export function createApp(vault: Vault, files: FileFetcher, root: URL) {
     const position = { start: { line: 0, col: 0, offset: 0 }, end: { line: 0, col: 0, offset: 0 } };
     return {
       frontmatter,
-      tags: (record.tags ?? []).map((tag) => ({
-        tag: tag.startsWith("#") ? tag : "#" + tag,
-        position,
-      })),
+      tags: (record.tags ?? []).map((tag) => ({ tag: hashTag(tag), position })),
       links: (record.links ?? []).flatMap((slug) => {
         const path = vault.pathForSlug(slug);
         if (!path && slug.startsWith("tags/")) return [];
@@ -392,6 +386,8 @@ export function createApp(vault: Vault, files: FileFetcher, root: URL) {
       })),
     };
   };
+
+  let resolvedLinks: { version: number; links: Record<string, Record<string, number>> } | undefined;
 
   const linktext = (file: TFile, _sourcePath?: string, omitMdExtension = true) => {
     const name = omitMdExtension && file.extension === "md" ? file.basename : file.name;
@@ -416,23 +412,26 @@ export function createApp(vault: Vault, files: FileFetcher, root: URL) {
       const counts: Record<string, number> = {};
       for (const path of vault.allPaths()) {
         for (const tag of vault.pageRecord(path)?.tags ?? []) {
-          const key = tag.startsWith("#") ? tag : "#" + tag;
+          const key = hashTag(tag);
           counts[key] = (counts[key] ?? 0) + 1;
         }
       }
       return counts;
     },
+    /** Built once (scripts read it in loops over every file), again if the vault changes. */
     get resolvedLinks() {
-      const result: Record<string, Record<string, number>> = {};
+      if (resolvedLinks?.version === vault.version) return resolvedLinks.links;
+      const links: Record<string, Record<string, number>> = {};
       for (const path of vault.allPaths()) {
         const targets: Record<string, number> = {};
         for (const slug of vault.pageRecord(path)?.links ?? []) {
           const target = vault.pathForSlug(slug);
           if (target) targets[target] = (targets[target] ?? 0) + 1;
         }
-        result[path] = targets;
+        links[path] = targets;
       }
-      return result;
+      resolvedLinks = { version: vault.version, links };
+      return links;
     },
     unresolvedLinks: {},
   };
@@ -540,6 +539,16 @@ export class MarkdownRenderChild extends Component {
 }
 
 /** The subset of the `obsidian` module that scripts commonly reach for. */
+/** Obsidian's `getAllTags`: frontmatter tags (with '#'), then the note's inline tags. */
+export function getAllTags(
+  cache: { tags?: { tag: string }[]; frontmatter?: { tags?: unknown } } | null,
+): string[] | null {
+  if (!cache) return null;
+  const fm = cache.frontmatter?.tags;
+  const fmTags = (Array.isArray(fm) ? fm : fm ? [fm] : []).map((t) => hashTag(String(t)));
+  return [...fmTags, ...(cache.tags ?? []).map((t) => t.tag)];
+}
+
 export function createObsidianModule(getVault: () => Vault | undefined) {
   const renderMarkdown = async (
     markdown: string,
@@ -603,14 +612,7 @@ export function createObsidianModule(getVault: () => Vault | undefined) {
       template.content.querySelectorAll("script").forEach((s) => s.remove());
       return template.content;
     },
-    getAllTags: (cache: { tags?: { tag: string }[]; frontmatter?: { tags?: unknown } } | null) => {
-      if (!cache) return null;
-      const fm = cache.frontmatter?.tags;
-      const fmTags = (Array.isArray(fm) ? fm : fm ? [fm] : []).map(
-        (t) => "#" + String(t).replace(/^#/, ""),
-      );
-      return [...fmTags, ...(cache.tags ?? []).map((t) => t.tag)];
-    },
+    getAllTags,
     async requestUrl(
       request:
         | string

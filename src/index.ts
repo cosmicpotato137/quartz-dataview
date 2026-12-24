@@ -1,5 +1,5 @@
 import type { QuartzEmitterPlugin, QuartzTransformerPlugin } from "@quartz-community/types";
-import { resolveOptions, runtimeOptions, type DataviewOptions } from "./options";
+import { resolveOptions, type DataviewOptions } from "./options";
 import { INDEX_FILE, type ClientConfig } from "./shared/types";
 import { LOADER_SOURCE, RUNTIME_FILE, STYLES } from "./server/assets";
 import { emitDataview } from "./server/emitter";
@@ -35,7 +35,7 @@ export const DataviewTransformer: QuartzTransformerPlugin<DataviewOptions> = (us
         index: INDEX_FILE,
         locale: ctx.cfg.configuration.locale ?? "en-US",
         settings: opts.settings,
-        options: runtimeOptions(opts),
+        options: opts.runtime,
         obsidianShims: opts.obsidianShims,
       };
       return {

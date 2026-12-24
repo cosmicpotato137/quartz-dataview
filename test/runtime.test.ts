@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installObsidianShims } from "../src/client/obsidian-dom";
 import { render } from "../src/client/runtime";
@@ -21,10 +22,11 @@ describe("onNodeInserted", () => {
     const calls: string[] = [];
     const stopEvery = el.onNodeInserted(() => calls.push("every"));
     el.onNodeInserted(() => calls.push("once"), true);
-    expect(document.head.querySelector("style[spa-preserve]")!.textContent).toContain(
-      "@keyframes node-inserted",
-    );
     expect(el.classList.contains("node-insert-event")).toBe(true);
+    // The animation ships in the plugin's stylesheet, which every page includes.
+    expect(readFileSync("src/styles/dataview.scss", "utf8")).toMatch(
+      /@keyframes node-inserted[\s\S]*\.node-insert-event \{\s*animation-duration: 1ms;\s*animation-name: node-inserted;/,
+    );
 
     document.body.appendChild(el);
     animationStart(el);

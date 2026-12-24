@@ -10,7 +10,7 @@ import type { BuildCtx, ProcessedContent, QuartzPluginData } from "@quartz-commu
 import { extractMetadata } from "../src/server/extract";
 import { rehypeDataview, remarkDataview } from "../src/server/transformer";
 import { buildIndex } from "../src/server/emitter";
-import { resolveOptions } from "../src/options";
+import { resolveOptions, type ResolvedOptions } from "../src/options";
 import { DataviewEmitter, DataviewTransformer } from "../src/index";
 
 const NOTE = `---
@@ -40,8 +40,16 @@ eval(await dv.io.load("Scripts/someScript.js"));
 Inline: \`$= dv.current().file.name\` and normal \`code\`.
 `;
 
-const parse = (source: string) =>
-  unified().use(remarkParse).use(remarkGfm).use(remarkFrontmatter, ["yaml"]).parse(source);
+const markdown = () => unified().use(remarkParse).use(remarkGfm).use(remarkFrontmatter, ["yaml"]);
+const parse = (source: string) => markdown().parse(source);
+
+/** Markdown to HTML with the plugin's transformer, as Quartz runs it. */
+const pipeline = (opts: ResolvedOptions) =>
+  markdown()
+    .use(remarkDataview(opts))
+    .use(remarkRehype)
+    .use(rehypeDataview(opts))
+    .use(rehypeStringify);
 
 describe("extractMetadata", () => {
   const meta = extractMetadata(parse(NOTE), NOTE, { lists: true, fields: true });
@@ -90,14 +98,7 @@ describe("transformer", () => {
       frontmatter: { title: "Alpha", password: "hunter2", tags: ["project"] },
       links: ["projects/beta" as never],
     });
-    const processor = unified()
-      .use(remarkParse)
-      .use(remarkGfm)
-      .use(remarkFrontmatter, ["yaml"])
-      .use(remarkDataview(opts))
-      .use(remarkRehype)
-      .use(rehypeDataview(opts))
-      .use(rehypeStringify);
+    const processor = pipeline(opts);
     const tree = await processor.run(processor.parse(file), file);
     return { html: processor.stringify(tree, file), file };
   };
@@ -154,14 +155,7 @@ Inline: \`= this.rating\`, \`$= dv.current().rating\`, \`=\` and \`a = b\`.
       slug: "queries" as never,
       frontmatter: { title: "Queries" },
     });
-    const processor = unified()
-      .use(remarkParse)
-      .use(remarkGfm)
-      .use(remarkFrontmatter, ["yaml"])
-      .use(remarkDataview(opts))
-      .use(remarkRehype)
-      .use(rehypeDataview(opts))
-      .use(rehypeStringify);
+    const processor = pipeline(opts);
     return processor.stringify(await processor.run(processor.parse(file), file), file);
   };
 

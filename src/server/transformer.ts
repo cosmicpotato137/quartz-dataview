@@ -3,7 +3,7 @@ import type { Code, InlineCode, Nodes, Parent, Root } from "mdast";
 import type { VFile } from "vfile";
 import type { ResolvedOptions } from "../options";
 import { blockKind, inlineKind } from "../shared/languages";
-import { BLOCK_CLASSES, INLINE_CLASSES, type PlaceholderKind } from "../shared/types";
+import { placeholderShape, type PlaceholderKind } from "../shared/types";
 import { extractMetadata } from "./extract";
 import { buildPageRecord, pagePath } from "./records";
 
@@ -18,43 +18,23 @@ interface PlaceholderNode {
   position?: Nodes["position"];
 }
 
-function blockPlaceholder(
+function placeholderNode(
   kind: PlaceholderKind,
+  inline: boolean,
   lang: string,
   code: string,
   path: string,
   position: Nodes["position"],
 ): PlaceholderNode {
+  const { tag, classes } = placeholderShape(kind, inline, lang);
   return {
     type: "dataviewPlaceholder",
     data: {
-      hName: "div",
+      hName: tag,
       hProperties: {
-        className: [BLOCK_CLASSES[kind], `block-language-${lang}`],
+        className: classes,
         dataDvKind: kind,
-        dataDvPath: path,
-        dataDvSrc: code,
-      },
-      hChildren: [],
-    },
-    position,
-  };
-}
-
-function inlinePlaceholder(
-  kind: "dataviewjs" | "dataview",
-  code: string,
-  path: string,
-  position: Nodes["position"],
-): PlaceholderNode {
-  return {
-    type: "dataviewPlaceholder",
-    data: {
-      hName: "span",
-      hProperties: {
-        className: [INLINE_CLASSES[kind], "dataview"],
-        dataDvKind: kind,
-        dataDvInline: true,
+        ...(inline ? { dataDvInline: true } : {}),
         dataDvPath: path,
         dataDvSrc: code,
       },
@@ -87,12 +67,20 @@ export function remarkDataview(opts: ResolvedOptions) {
         let placeholder: PlaceholderNode | undefined;
         if (node.type === "code") {
           const lang = (node as Code).lang ?? "";
-          const kind = blockKind(lang, opts);
+          const kind = blockKind(lang, opts.runtime);
           if (kind)
-            placeholder = blockPlaceholder(kind, lang, (node as Code).value, path, node.position);
+            placeholder = placeholderNode(
+              kind,
+              false,
+              lang,
+              (node as Code).value,
+              path,
+              node.position,
+            );
         } else if (node.type === "inlineCode") {
-          const query = inlineKind((node as InlineCode).value, opts);
-          if (query) placeholder = inlinePlaceholder(query.kind, query.code, path, node.position);
+          const query = inlineKind((node as InlineCode).value, opts.runtime);
+          if (query)
+            placeholder = placeholderNode(query.kind, true, "", query.code, path, node.position);
         } else if ("children" in node) {
           replaceIn(node as Parent);
         }

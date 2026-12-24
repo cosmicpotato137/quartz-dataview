@@ -4,9 +4,8 @@
  * placeholders.
  */
 import type { IndexFile, PageRecord, RuntimeConfig } from "../shared/types";
-import { PLACEHOLDER_SELECTOR } from "../shared/types";
+import { PENDING_SELECTOR, PLACEHOLDER_SELECTOR } from "../shared/types";
 import {
-  BLOCK_PREAMBLE,
   Component,
   DataviewInlineApi,
   FileFetcher,
@@ -14,6 +13,7 @@ import {
   asyncEvalInContext,
   dataviewApi,
   errorText,
+  executeJsIn,
   runDataviewBlock,
   runDataviewInline,
   setObsidianScope,
@@ -33,11 +33,10 @@ import {
   type ObsidianApp,
 } from "./obsidian-app";
 import { installObsidianShims } from "./obsidian-dom";
-import { renderErrorPre, renderValue } from "./render";
+import { renderErrorCode, renderPlaceholderError, renderValue } from "./render";
 import { settings } from "./value";
 import { Vault } from "./vault";
 
-const PENDING = `${PLACEHOLDER_SELECTOR}:not([data-dv-state])`;
 /** Code that renders code that renders… stops here. */
 const MAX_NESTING = 8;
 /** Placeholders created by rendered markdown, per page view. */
@@ -54,12 +53,12 @@ type Global = Record<string, unknown> & { DataviewAPI?: { __quartzDataview?: boo
 async function loadContext(config: RuntimeConfig): Promise<ApiContext> {
   const root = new URL(config.root);
   const indexUrl = new URL(config.index, root);
-  const res = await fetch(indexUrl.href, { cache: "no-cache" });
+  const res = await (config.indexResponse ?? fetch(indexUrl.href, { cache: "no-cache" }));
   if (!res.ok)
     throw new Error(`could not load the page index (${res.status} ${indexUrl.pathname})`);
   const index = (await res.json()) as IndexFile;
   const vault = new Vault(index, root);
-  const files = new FileFetcher((path) => new URL(vault.fileUrl(path), root).href);
+  const files = new FileFetcher(vault);
   const ctx: ApiContext = {
     vault,
     settings,
@@ -71,15 +70,13 @@ async function loadContext(config: RuntimeConfig): Promise<ApiContext> {
   setObsidianScope(undefined, undefined);
   const w = globalThis as unknown as Global;
   if (config.obsidianShims) {
-    const app = createApp(vault, files, root);
+    const app = createApp(vault, files);
     ctx.app = app;
     setObsidianScope(app, obsidianModule());
-    // Obsidian's globals, for scripts loaded with dv.view (which only see globals).
+    // Obsidian's global `app`, for scripts loaded with dv.view (which only see globals).
     if (!("app" in w) || (w.app as { __quartzDataview?: boolean })?.__quartzDataview) {
       w.app = Object.assign(app, { __quartzDataview: true });
     }
-    if (!("Notice" in w)) w.Notice = Notice;
-    if (!("moment" in w)) w.moment = obsidianModule().moment;
   }
 
   // Dataview's global API, and the plugins the site provides through `app.plugins`.
@@ -87,15 +84,13 @@ async function loadContext(config: RuntimeConfig): Promise<ApiContext> {
   if (!w.DataviewAPI || w.DataviewAPI.__quartzDataview) {
     w.DataviewAPI = Object.assign(api, { __quartzDataview: true });
   }
+  // `env.app` is `ctx.app` when the shims are on.
   const env = jsEngineEnv(ctx, config);
-  for (const app of new Set([ctx.app, env.app])) {
-    if (!app) continue;
-    registerPlugin(app, "dataview", { api, name: "Dataview", version: api.version.current });
-    registerPlugin(app, "js-engine", {
-      api: new JsEngineAPI(env, InstanceId.create("PLUGIN")),
-      name: "JS Engine",
-    });
-  }
+  registerPlugin(env.app, "dataview", { api, name: "Dataview", version: api.version.current });
+  registerPlugin(env.app, "js-engine", {
+    api: new JsEngineAPI(env, InstanceId.create("PLUGIN")),
+    name: "JS Engine",
+  });
   return ctx;
 }
 
@@ -117,7 +112,7 @@ const engines = new WeakMap<ApiContext, JsEngineEnv>();
 function jsEngineEnv(ctx: ApiContext, config: RuntimeConfig): JsEngineEnv {
   let env = engines.get(ctx);
   if (!env) {
-    const app: ObsidianApp = ctx.app ?? createApp(ctx.vault, ctx.files, ctx.vault.root);
+    const app: ObsidianApp = ctx.app ?? createApp(ctx.vault, ctx.files);
     env = {
       ctx,
       app,
@@ -150,16 +145,9 @@ function trackComponent(component: Component) {
 }
 
 async function runBlockJs(el: HTMLElement, code: string, path: string, ctx: ApiContext) {
-  el.replaceChildren();
   const component = new Component();
   trackComponent(component);
-  const dv = new DataviewInlineApi(ctx, el, path, component);
-  try {
-    await asyncEvalInContext(BLOCK_PREAMBLE + code, dv);
-  } catch (e) {
-    el.replaceChildren();
-    renderErrorPre(el, "Evaluation Error: " + errorText(e));
-  }
+  await executeJsIn(el, code, path, component, ctx);
 }
 
 async function runInlineJs(el: HTMLElement, code: string, path: string, ctx: ApiContext) {
@@ -171,10 +159,8 @@ async function runInlineJs(el: HTMLElement, code: string, path: string, ctx: Api
   try {
     result = await asyncEvalInContext(INLINE_PREAMBLE + code, dv);
   } catch (e) {
-    const error = document.createElement("code");
-    error.className = "dataview dataview-error";
-    error.textContent = `Dataview (for inline JS query '${code}'): ${e}`;
-    el.replaceChildren(error);
+    el.replaceChildren();
+    renderErrorCode(el, `Dataview (for inline JS query '${code}'): ${e}`);
     return;
   }
   if (result === undefined) return;
@@ -204,22 +190,20 @@ async function runElement(el: HTMLElement, ctx: ApiContext, config: RuntimeConfi
 function nesting(el: HTMLElement): number {
   let depth = 0;
   for (let p = el.parentElement; p; p = p.parentElement) {
-    if (p.hasAttribute("data-dv-kind")) depth++;
+    if (p.matches(PLACEHOLDER_SELECTOR)) depth++;
   }
   return depth;
 }
 
 /** Run placeholders that markdown rendered in the browser produced (nested code blocks). */
 function runNested(root: HTMLElement, config: RuntimeConfig) {
-  const found = Array.from(root.querySelectorAll<HTMLElement>(PENDING));
+  const found = Array.from(root.querySelectorAll<HTMLElement>(PENDING_SELECTOR));
   if (found.length === 0) return;
   const elements: HTMLElement[] = [];
   for (const el of found) {
     if (nesting(el) > MAX_NESTING || nestedRuns >= MAX_NESTED_RUNS) {
       el.dataset.dvState = "error";
-      if (!el.hasAttribute("data-dv-inline")) {
-        renderErrorPre(el, "Dataview: too many nested queries; not running this one.");
-      }
+      renderPlaceholderError(el, "Dataview: too many nested queries; not running this one.");
       continue;
     }
     nestedRuns++;
@@ -235,7 +219,7 @@ export async function render(elements: HTMLElement[], config: RuntimeConfig): Pr
   Object.assign(settings, config.settings);
   setFunctionLocale(config.locale || undefined);
   patchArrayIsArray();
-  if (config.obsidianShims) installObsidianShims();
+  if (config.obsidianShims) installObsidianShims({ Notice, moment: obsidianModule().moment });
   configureMarkdown(config.options, (root) => runNested(root, config));
 
   let ctx: ApiContext;
@@ -244,7 +228,7 @@ export async function render(elements: HTMLElement[], config: RuntimeConfig): Pr
   } catch (e) {
     for (const el of elements) {
       el.replaceChildren();
-      if (!el.hasAttribute("data-dv-inline")) renderErrorPre(el, `Dataview: ${errorText(e)}`);
+      renderPlaceholderError(el, `Dataview: ${errorText(e)}`);
       el.dataset.dvState = "error";
     }
     return;
@@ -266,7 +250,7 @@ export async function render(elements: HTMLElement[], config: RuntimeConfig): Pr
     try {
       await runElement(el, ctx, config);
     } catch (e) {
-      renderErrorPre(el, `Dataview: ${errorText(e)}`);
+      renderPlaceholderError(el, `Dataview: ${errorText(e)}`);
     } finally {
       el.dataset.dvState = "done";
     }

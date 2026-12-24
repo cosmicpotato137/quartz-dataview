@@ -46,6 +46,9 @@ export function getFileTitle(path: string): string {
   return path;
 }
 
+/** A tag with its leading '#'. */
+export const hashTag = (tag: string) => (tag.startsWith("#") ? tag : "#" + tag);
+
 export function getExtension(path: string): string {
   const name = getFileName(path);
   if (!name.includes(".")) return "";
@@ -63,13 +66,13 @@ export function extractSubtags(tag: string): string[] {
 }
 
 export const EMOJI = "\\p{Extended_Pictographic}(?:\\uFE0F|\\u200D\\p{Extended_Pictographic})*";
-const VAR_NAME_PARTS = new RegExp(`(${EMOJI})|([0-9\\p{L}_-]+)|(\\s+)|.`, "gsu");
-const HEADER_PARTS = new RegExp(`(${EMOJI})|([0-9\\p{L}_-]+)|(\\s+)|.`, "gsu");
+/** Emoji, word characters, whitespace or anything else (`matchAll` copies it per call). */
+const NAME_PARTS = new RegExp(`(${EMOJI})|([0-9\\p{L}_-]+)|(\\s+)|.`, "gsu");
 
 /** Convert an arbitrary variable name into something JS/query friendly ("Due Date" → "due-date"). */
 export function canonicalizeVarName(name: string): string {
   let out = "";
-  for (const m of name.matchAll(VAR_NAME_PARTS)) {
+  for (const m of name.matchAll(NAME_PARTS)) {
     if (m[1]) out += m[1];
     else if (m[2]) out += m[2].toLocaleLowerCase();
     else if (m[3]) out += "-";
@@ -80,7 +83,7 @@ export function canonicalizeVarName(name: string): string {
 /** Normalise header text the way Obsidian does for links. */
 export function normalizeHeaderForLink(header: string): string {
   let out = "";
-  for (const m of header.matchAll(HEADER_PARTS)) {
+  for (const m of header.matchAll(NAME_PARTS)) {
     if (m[1]) out += m[1];
     else if (m[2]) out += m[2];
     else out += " ";

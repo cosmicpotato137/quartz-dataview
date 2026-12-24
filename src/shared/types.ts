@@ -18,18 +18,18 @@ export type PlaceholderKind = "dataviewjs" | "dataview" | "js-engine";
  */
 export const PLACEHOLDER_SELECTOR = "[data-dv-kind]";
 
-/** CSS classes of block placeholders, as Obsidian names code block containers. */
-export const BLOCK_CLASSES: Record<PlaceholderKind, string> = {
-  dataviewjs: "dataviewjs-block",
-  dataview: "dataview-block",
-  "js-engine": "js-engine-block",
-};
+/** Placeholders the runtime has not picked up yet (it sets `data-dv-state` on the rest). */
+export const PENDING_SELECTOR = `${PLACEHOLDER_SELECTOR}:not([data-dv-state])`;
 
-/** CSS classes of inline placeholders. */
-export const INLINE_CLASSES: Record<"dataviewjs" | "dataview", string> = {
-  dataviewjs: "dataviewjs-inline",
-  dataview: "dataview-inline",
-};
+/**
+ * Element and CSS classes of a placeholder, named as Obsidian names code block containers
+ * (`dataview-block block-language-dataview`) and inline queries (`dataview-inline dataview`).
+ */
+export function placeholderShape(kind: PlaceholderKind, inline: boolean, lang: string) {
+  return inline
+    ? { tag: "span" as const, classes: [`${kind}-inline`, "dataview"] }
+    : { tag: "div" as const, classes: [`${kind}-block`, `block-language-${lang}`] };
+}
 
 /** Code block languages JS Engine handles. */
 export const JS_ENGINE_LANGUAGES = ["js-engine", "js-engine-debug"];
@@ -154,4 +154,6 @@ export interface ClientConfig {
 export interface RuntimeConfig extends ClientConfig {
   /** Absolute URL of the site root, ending in '/'. */
   root: string;
+  /** The index, already requested by the loader (first run only). */
+  indexResponse?: Promise<Response>;
 }

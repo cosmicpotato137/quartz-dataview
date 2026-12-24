@@ -8,21 +8,23 @@
 import { DateTime } from "luxon";
 import { slugifyFilePath } from "@quartz-community/utils/path";
 import { slug as slugHeading } from "github-slugger";
-import type { IndexFile, ListRecord, PageRecord } from "../shared/types";
+import type { IndexFile, PageRecord } from "../shared/types";
 import { DataArray } from "./data-array";
 import {
   canonicalizeVarName,
   extractDate,
   extractSubtags,
   getExtension,
+  getFileName,
   getFileTitle,
   getParentFolder,
+  hashTag,
   stripTime,
 } from "./normalize";
 import { extractLinks, extractTags, parseFrontmatter, parseInlineValue } from "./parse";
 import type { Source } from "./dql/field";
 import { parseSource } from "./dql/parse";
-import { Link, Values, settings, type Literal } from "./value";
+import { Link, Values, type Literal } from "./value";
 
 type FieldMap = Map<string, Literal[]>;
 
@@ -30,6 +32,12 @@ function addField(map: FieldMap, key: string, value: Literal) {
   const existing = map.get(key);
   if (existing) existing.push(value);
   else map.set(key, [value]);
+}
+
+function addToIndex(index: Map<string, Set<string>>, key: string, value: string) {
+  let values = index.get(key);
+  if (!values) index.set(key, (values = new Set()));
+  values.add(value);
 }
 
 /** Add canonical keys ("Due Date" → "due-date") and collapse single values. */
@@ -78,8 +86,13 @@ export class Vault {
   private pathBySlug = new Map<string, string>();
   private files = new Set<string>();
   private fileByLower = new Map<string, string>();
+  /** Lowercased page and file paths by lowercased file name, to resolve links by name. */
+  private pagesByName = new Map<string, Set<string>>();
+  private filesByName = new Map<string, Set<string>>();
   private inlinkIndex = new Map<string, Set<string>>();
   private tagIndex = new Map<string, Set<string>>();
+  /** Changes whenever pages are added, so derived data knows to rebuild. */
+  version = 0;
 
   constructor(
     index: IndexFile,
@@ -89,20 +102,26 @@ export class Vault {
     for (const file of index.files ?? []) {
       this.files.add(file);
       this.fileByLower.set(lower(file), file);
+      addToIndex(this.filesByName, lower(getFileName(file)), lower(file));
     }
     for (const page of index.pages ?? []) this.addPage(page);
     this.rebuildLinks();
   }
 
-  private addPage(record: PageRecord) {
-    this.pages.set(record.path, record);
+  /** Make a page findable by path and by slug. */
+  private addPagePath(record: PageRecord) {
+    this.version++;
     this.pathByLower.set(lower(record.path), record.path);
     this.pathBySlug.set(slugKey(record.slug), record.path);
+    addToIndex(this.pagesByName, lower(getFileName(record.path)), lower(record.path));
+  }
+
+  private addPage(record: PageRecord) {
+    this.pages.set(record.path, record);
+    this.addPagePath(record);
     for (const tag of record.tags ?? []) {
-      for (const sub of extractSubtags("#" + lower(tag))) {
-        if (!this.tagIndex.has(sub)) this.tagIndex.set(sub, new Set());
-        this.tagIndex.get(sub)!.add(record.path);
-      }
+      for (const sub of extractSubtags("#" + lower(tag)))
+        addToIndex(this.tagIndex, sub, record.path);
     }
   }
 
@@ -110,8 +129,7 @@ export class Vault {
     this.inlinkIndex.clear();
     for (const record of this.pages.values()) {
       for (const target of this.outlinkPaths(record)) {
-        if (!this.inlinkIndex.has(target)) this.inlinkIndex.set(target, new Set());
-        this.inlinkIndex.get(target)!.add(record.path);
+        addToIndex(this.inlinkIndex, target, record.path);
       }
     }
   }
@@ -126,17 +144,12 @@ export class Vault {
       return;
     }
     this.local.set(record.path, record);
-    this.pathBySlug.set(slugKey(record.slug), record.path);
-    this.pathByLower.set(lower(record.path), record.path);
-  }
-
-  private record(path: string): PageRecord | undefined {
-    return this.pages.get(path) ?? this.local.get(path);
+    this.addPagePath(record);
   }
 
   /** The index record of a page (listed, or known from the page being viewed). */
   pageRecord(path: string): PageRecord | undefined {
-    return this.record(path);
+    return this.pages.get(path) ?? this.local.get(path);
   }
 
   /** All published markdown page paths. */
@@ -161,7 +174,7 @@ export class Vault {
   /** Obsidian's getFirstLinkpathDest over markdown pages and published files. */
   resolve(linkpath: string, origin = ""): string | undefined {
     let target = linkpath.split("#")[0]!.trim();
-    if (target === "") return this.record(origin) ? origin : undefined;
+    if (target === "") return this.pageRecord(origin) ? origin : undefined;
     if (target.startsWith("/")) target = target.substring(1);
 
     const candidates = getExtension(target) === "" ? [target + ".md", target] : [target];
@@ -173,8 +186,12 @@ export class Vault {
     }
     for (const candidate of candidates) {
       const suffix = "/" + lower(candidate);
+      const name = lower(getFileName(candidate));
       let best: string | undefined;
-      for (const known of [...this.pathByLower.keys(), ...this.fileByLower.keys()]) {
+      for (const known of [
+        ...(this.pagesByName.get(name) ?? []),
+        ...(this.filesByName.get(name) ?? []),
+      ]) {
         if (!known.endsWith(suffix)) continue;
         const real = this.pathByLower.get(known) ?? this.fileByLower.get(known)!;
         if (!best || real.length < best.length) best = real;
@@ -185,7 +202,7 @@ export class Vault {
   }
 
   private exact(path: string): string | undefined {
-    if (this.record(path) || this.files.has(path)) return path;
+    if (this.pageRecord(path) || this.files.has(path)) return path;
     const key = lower(path);
     return this.pathByLower.get(key) ?? this.fileByLower.get(key);
   }
@@ -199,7 +216,7 @@ export class Vault {
   }
 
   isPage(path: string): boolean {
-    return this.record(path) !== undefined;
+    return this.pageRecord(path) !== undefined;
   }
 
   isFile(path: string): boolean {
@@ -224,10 +241,15 @@ export class Vault {
 
   /** URL of a page (by vault path), with an optional heading / block anchor. */
   pageUrl(path: string, subpath?: string): string {
-    const record = this.record(path);
+    const record = this.pageRecord(path);
     const slug = record ? record.slug : slugifyFilePath(withMd(path) as never);
     const simple = slug === "index" ? "" : slug.endsWith("/index") ? slug.slice(0, -5) : slug;
     return this.siteUrl(simple, subpath ? "#" + slugHeading(subpath.replace(/^\^/, "")) : "");
+  }
+
+  /** Absolute form of a URL from `siteUrl`, `pageUrl` or `fileUrl`. */
+  absoluteUrl(url: string): string {
+    return new URL(url, this.root).href;
   }
 
   /** URL of a published non-markdown file. */
@@ -237,7 +259,7 @@ export class Vault {
 
   /** Full slug for a page path (for `data-slug`). */
   slugOf(path: string): string {
-    return this.record(path)?.slug ?? slugifyFilePath(withMd(path) as never);
+    return this.pageRecord(path)?.slug ?? slugifyFilePath(withMd(path) as never);
   }
 
   // ------------------------------------------------------------------------------------------
@@ -252,7 +274,7 @@ export class Vault {
     } catch (ex) {
       throw new Error(`Failed to parse query in 'pagePaths': ${ex}`);
     }
-    return DataArray.from(this.sourcePaths(source, origin), settings);
+    return DataArray.from(this.sourcePaths(source, origin));
   }
 
   /** Paths (pages, or a CSV file for `csv(…)`) matching a parsed source; throws on a bad link. */
@@ -284,7 +306,7 @@ export class Vault {
           );
         }
         if (source.direction === "incoming") return new Set(this.inlinkIndex.get(target) ?? []);
-        const record = this.record(target);
+        const record = this.pageRecord(target);
         if (!record)
           throw new Error(
             `Could not find file "${source.file}" during link lookup - does it exist?`,
@@ -330,7 +352,7 @@ export class Vault {
     const raw = Values.isLink(path) ? path.path : path;
     const resolved = this.resolve(raw, origin);
     if (!resolved) return undefined;
-    const record = this.record(resolved);
+    const record = this.pageRecord(resolved);
     return record ? this.serialize(record, true) : undefined;
   }
 
@@ -338,7 +360,7 @@ export class Vault {
    * A page as DQL queries see it (plain arrays, where `dv.page` has data arrays), by exact path.
    */
   pageData(path: string): Record<string, any> | undefined {
-    const record = this.record(path);
+    const record = this.pageRecord(path);
     return record ? this.serialize(record, false) : undefined;
   }
 
@@ -355,12 +377,10 @@ export class Vault {
       if (key === "position") continue;
       addField(fields, key, this.parseValue(parseFrontmatter(value), path));
     }
-    for (const [key, values] of Object.entries(record.fields ?? {})) {
-      for (const raw of values) addField(fields, key, this.parseValue(parseInlineValue(raw), path));
-    }
+    this.addInlineFields(fields, record.fields, path);
     const finalized = finalizeFields(fields);
 
-    const etags = (record.tags ?? []).map((t) => (t.startsWith("#") ? t : "#" + t));
+    const etags = (record.tags ?? []).map(hashTag);
     const tags = new Set<string>();
     for (const tag of etags) for (const sub of extractSubtags(tag)) tags.add(sub);
 
@@ -394,7 +414,7 @@ export class Vault {
 
     if (dataArrays) {
       for (const [key, value] of Object.entries(file)) {
-        if (Array.isArray(value)) file[key] = DataArray.wrap(value, settings);
+        if (Array.isArray(value)) file[key] = DataArray.wrap(value);
       }
     }
 
@@ -413,7 +433,8 @@ export class Vault {
     const rawFields = new Map<number, FieldMap>();
 
     for (const item of record.lists ?? []) {
-      const fields = this.itemFields(item, path);
+      const fields: FieldMap = new Map();
+      this.addInlineFields(fields, item.fields, path);
       rawFields.set(item.line, fields);
       const section =
         item.section !== undefined ? Link.header(path, item.section) : Link.file(path);
@@ -488,12 +509,16 @@ export class Vault {
     return [...byLine.values()];
   }
 
-  private itemFields(item: ListRecord, path: string): FieldMap {
-    const fields: FieldMap = new Map();
-    for (const [key, values] of Object.entries(item.fields ?? {})) {
-      for (const raw of values) addField(fields, key, this.parseValue(parseInlineValue(raw), path));
+  /** Parse raw inline field values (`key:: value`) into `fields`. */
+  private addInlineFields(
+    fields: FieldMap,
+    raw: Record<string, string[]> | undefined,
+    path: string,
+  ) {
+    for (const [key, values] of Object.entries(raw ?? {})) {
+      for (const value of values)
+        addField(fields, key, this.parseValue(parseInlineValue(value), path));
     }
-    return fields;
   }
 }
 

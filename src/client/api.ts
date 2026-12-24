@@ -8,13 +8,14 @@
  */
 import * as Luxon from "luxon";
 import type { DateTime, Duration } from "luxon";
-import type { QuerySettings, RuntimeOptions } from "../shared/types";
+import type { RuntimeOptions } from "../shared/types";
 import { parseCsv } from "./csv";
 import { DataArray } from "./data-array";
 import { Context } from "./dql/context";
 import {
   defaultLinkHandler,
   executeCalendar,
+  executeInline,
   executeList,
   executeTable,
   executeTask,
@@ -41,12 +42,13 @@ import {
   Link,
   Values,
   Widgets,
-  settings,
   type DataObject,
   type Grouping,
   type Literal,
 } from "./value";
 import type { ObsidianApp } from "./obsidian-app";
+import type { Vault } from "./vault";
+import { applyInfo } from "./obsidian-dom";
 
 /**
  * Names visible to evaluated code. In Obsidian, DataviewJS is `eval`'d inside Dataview's bundle,
@@ -129,16 +131,17 @@ export async function asyncEvalInContext(script: string, context: unknown): Prom
 export const BLOCK_PREAMBLE = "const dataview = this;const dv = this;";
 export const INLINE_PREAMBLE = "const dataview = this;const dv=this;";
 
-/** Fetches published files once per page load. */
+/** Fetches published files once per page load; other paths load as undefined. */
 export class FileFetcher {
   private cache = new Map<string, Promise<string | undefined>>();
 
-  constructor(private readonly urlOf: (path: string) => string) {}
+  constructor(private readonly vault: Vault) {}
 
   load(path: string): Promise<string | undefined> {
+    if (!this.vault.isFile(path)) return Promise.resolve(undefined);
     let pending = this.cache.get(path);
     if (!pending) {
-      pending = fetch(this.urlOf(path))
+      pending = fetch(this.vault.absoluteUrl(this.vault.fileUrl(path)))
         .then((res) => (res.ok ? res.text() : undefined))
         .catch(() => undefined);
       this.cache.set(path, pending);
@@ -254,13 +257,13 @@ export class DataviewIOApi {
       );
     }
     const resolved = this.normalize(path, originFile);
-    const text = this.ctx.vault.isFile(resolved) ? await this.ctx.files.load(resolved) : undefined;
+    const text = await this.ctx.files.load(resolved);
     if (text === undefined) {
       throw Error(
         `Could not find CSV for path '${path}' (relative to origin '${originFile ?? "/"}')`,
       );
     }
-    return DataArray.from(parseCsv(text), settings);
+    return DataArray.from(parseCsv(text));
   }
 
   /** Load the contents of a published file (script, CSV, text…). */
@@ -316,8 +319,8 @@ const toArray = (raw: unknown): DataArray<any> =>
   DataArray.isDataArray(raw)
     ? raw
     : Array.isArray(raw)
-      ? DataArray.wrap(raw, settings)
-      : DataArray.wrap([raw], settings);
+      ? DataArray.wrap(raw)
+      : DataArray.wrap([raw]);
 
 const toDate = (value: unknown) =>
   value instanceof Date ? Luxon.DateTime.fromJSDate(value) : (value as Literal);
@@ -387,7 +390,7 @@ async function executeInto(
 }
 
 /** Run DataviewJS in `container` (cleared first, as Dataview does). */
-async function executeJsIn(
+export async function executeJsIn(
   container: HTMLElement,
   code: string,
   origin: string,
@@ -406,15 +409,73 @@ async function executeJsIn(
 
 // ------------------------------------------------------------------------------------- plugin API
 
-/**
- * Dataview's plugin API: `DataviewAPI`, `app.plugins.plugins.dataview.api` and `dv.api`.
- * Methods take an explicit origin file where the inline `dv` API uses the current file.
- */
-export class DataviewApi {
+/** What `DataviewAPI` and `dv` share: data arrays, links, value parsing and comparison. */
+abstract class DataviewUtilities {
   public value = Values;
   public widget = Widgets;
   public luxon = Luxon;
   public index = undefined;
+  abstract evaluationContext: Context;
+  abstract func: Record<string, BoundFunctionImpl>;
+
+  array(raw: unknown): DataArray<any> {
+    return toArray(raw);
+  }
+
+  isArray(raw: unknown): raw is DataArray<any> | any[] {
+    return DataArray.isDataArray(raw) || Array.isArray(raw);
+  }
+
+  isDataArray(raw: unknown): raw is DataArray<any> {
+    return DataArray.isDataArray(raw);
+  }
+
+  fileLink(path: string, embed = false, display?: string): Link {
+    return Link.file(path, embed, display);
+  }
+
+  sectionLink(path: string, section: string, embed = false, display?: string): Link {
+    return Link.header(path, section, embed, display);
+  }
+
+  blockLink(path: string, blockId: string, embed = false, display?: string): Link {
+    return Link.block(path, blockId, embed, display);
+  }
+
+  date(pathlike: string | Link | DateTime | Date): DateTime | null {
+    return this.func.date!(toDate(pathlike)) as DateTime | null;
+  }
+
+  duration(str: string | Duration): Duration | null {
+    return this.func.dur!(str as Literal) as Duration | null;
+  }
+
+  parse(value: string): Literal {
+    return parseInlineValue(value);
+  }
+
+  literal(value: unknown): Literal {
+    return parseFrontmatter(value);
+  }
+
+  clone(value: Literal): Literal {
+    return Values.deepCopy(value);
+  }
+
+  compare(a: unknown, b: unknown): number {
+    return Values.compareValue(a, b, this.evaluationContext.linkHandler.normalize);
+  }
+
+  equal(a: unknown, b: unknown): boolean {
+    return this.compare(a, b) === 0;
+  }
+}
+
+/**
+ * Dataview's plugin API: `DataviewAPI`, `app.plugins.plugins.dataview.api` and `dv.api`.
+ * Methods take an explicit origin file where the inline `dv` API uses the current file.
+ */
+export class DataviewApi extends DataviewUtilities {
   public settings: Record<string, unknown>;
   public io: DataviewIOApi;
   public evaluationContext: Context;
@@ -426,6 +487,7 @@ export class DataviewApi {
   };
 
   constructor(public readonly ctx: ApiContext) {
+    super();
     this.settings = settingsView(ctx);
     this.io = new DataviewIOApi(ctx);
     this.evaluationContext = new Context(defaultLinkHandler(ctx.vault, ""), ctx.settings);
@@ -541,61 +603,7 @@ export class DataviewApi {
   evaluateInline(expression: string, origin: string): Result<Literal, string> {
     const field = parseField(expression);
     if (!field.successful) return Result.failure(`Failed to parse expression "${expression}"`);
-    return queryContext(this.ctx, origin).evaluate(field.value);
-  }
-
-  // ---------------------------------------------------------------------------------- utility
-
-  array(raw: unknown): DataArray<any> {
-    return toArray(raw);
-  }
-
-  isArray(raw: unknown): raw is DataArray<any> | any[] {
-    return DataArray.isDataArray(raw) || Array.isArray(raw);
-  }
-
-  isDataArray(raw: unknown): raw is DataArray<any> {
-    return DataArray.isDataArray(raw);
-  }
-
-  fileLink(path: string, embed = false, display?: string): Link {
-    return Link.file(path, embed, display);
-  }
-
-  sectionLink(path: string, section: string, embed = false, display?: string): Link {
-    return Link.header(path, section, embed, display);
-  }
-
-  blockLink(path: string, blockId: string, embed = false, display?: string): Link {
-    return Link.block(path, blockId, embed, display);
-  }
-
-  date(pathlike: string | Link | DateTime | Date): DateTime | null {
-    return this.func.date!(toDate(pathlike)) as DateTime | null;
-  }
-
-  duration(str: string | Duration): Duration | null {
-    return this.func.dur!(str as Literal) as Duration | null;
-  }
-
-  parse(value: string): Literal {
-    return parseInlineValue(value);
-  }
-
-  literal(value: unknown): Literal {
-    return parseFrontmatter(value);
-  }
-
-  clone(value: Literal): Literal {
-    return Values.deepCopy(value);
-  }
-
-  compare(a: unknown, b: unknown): number {
-    return Values.compareValue(a, b, this.evaluationContext.linkHandler.normalize);
-  }
-
-  equal(a: unknown, b: unknown): boolean {
-    return this.compare(a, b) === 0;
+    return executeInline(field.value, this.ctx, origin);
   }
 
   // ---------------------------------------------------------------------------------- rendering
@@ -707,11 +715,7 @@ export function dataviewApi(ctx: ApiContext): DataviewApi {
 // ------------------------------------------------------------------------------------- inline API
 
 /** The `dv` object: the plugin API bound to the current file, container and component. */
-export class DataviewInlineApi {
-  public value = Values;
-  public widget = Widgets;
-  public luxon = Luxon;
-  public index = undefined;
+export class DataviewInlineApi extends DataviewUtilities {
   public settings: Record<string, unknown>;
   public app: unknown;
   public api: DataviewApi;
@@ -726,6 +730,7 @@ export class DataviewInlineApi {
     public currentFilePath: string,
     public component: Component,
   ) {
+    super();
     this.api = dataviewApi(ctx);
     this.settings = this.api.settings;
     this.app = this.api.app;
@@ -797,60 +802,6 @@ export class DataviewInlineApi {
     await executeJsIn(this.container, code, this.currentFilePath, this.component, this.ctx);
   }
 
-  // ---------------------------------------------------------------------------------- utility
-
-  array(raw: unknown): DataArray<any> {
-    return toArray(raw);
-  }
-
-  isArray(raw: unknown): raw is DataArray<any> | any[] {
-    return DataArray.isDataArray(raw) || Array.isArray(raw);
-  }
-
-  isDataArray(raw: unknown): raw is DataArray<any> {
-    return DataArray.isDataArray(raw);
-  }
-
-  fileLink(path: string, embed = false, display?: string): Link {
-    return Link.file(path, embed, display);
-  }
-
-  sectionLink(path: string, section: string, embed = false, display?: string): Link {
-    return Link.header(path, section, embed, display);
-  }
-
-  blockLink(path: string, blockId: string, embed = false, display?: string): Link {
-    return Link.block(path, blockId, embed, display);
-  }
-
-  date(pathlike: string | Link | DateTime | Date): DateTime | null {
-    return this.func.date!(toDate(pathlike)) as DateTime | null;
-  }
-
-  duration(dur: string | Duration): Duration | null {
-    return this.func.dur!(dur as Literal) as Duration | null;
-  }
-
-  parse(value: string): Literal {
-    return parseInlineValue(value);
-  }
-
-  literal(value: unknown): Literal {
-    return parseFrontmatter(value);
-  }
-
-  clone(value: Literal): Literal {
-    return Values.deepCopy(value);
-  }
-
-  compare(a: unknown, b: unknown): number {
-    return Values.compareValue(a, b, (p) => this.ctx.vault.resolve(p, this.currentFilePath) ?? p);
-  }
-
-  equal(a: unknown, b: unknown): boolean {
-    return this.compare(a, b) === 0;
-  }
-
   // ---------------------------------------------------------------------------------- rendering
 
   el<K extends keyof HTMLElementTagNameMap>(
@@ -862,7 +813,7 @@ export class DataviewInlineApi {
     }: Record<string, any> & { container?: HTMLElement } = {},
   ): HTMLElementTagNameMap[K] {
     const element = document.createElement(tag);
-    applyElementInfo(element, options);
+    applyInfo(element, options);
     container.appendChild(element);
     const wrapped = Values.wrapValue(text);
     if (wrapped === null || wrapped === undefined) {
@@ -909,19 +860,22 @@ export class DataviewInlineApi {
       return;
     }
 
+    const cssFile = checkForCss
+      ? vault.resolve(`${viewName}/view.css`, this.currentFilePath)
+      : undefined;
+    const [css, loaded] = await Promise.all([
+      cssFile ? files.load(cssFile) : undefined,
+      files.load(viewFile),
+    ]);
     let cssElement: HTMLStyleElement | undefined;
-    if (checkForCss) {
-      const cssFile = isFile(vault.resolve(`${viewName}/view.css`, this.currentFilePath));
-      const css = cssFile ? await files.load(cssFile) : undefined;
-      if (css !== undefined) {
-        cssElement = document.createElement("style");
-        cssElement.textContent = css;
-        cssElement.setAttribute("scope", " ");
-        this.container.appendChild(cssElement);
-      }
+    if (css !== undefined) {
+      cssElement = document.createElement("style");
+      cssElement.textContent = css;
+      cssElement.setAttribute("scope", " ");
+      this.container.appendChild(cssElement);
     }
 
-    let contents = await files.load(viewFile);
+    let contents = loaded;
     if (contents === undefined) {
       renderErrorPre(this.container, `Dataview: could not load view '${viewFile}'.`);
       return;
@@ -970,26 +924,6 @@ export class DataviewInlineApi {
   }
 }
 
-/** Apply Obsidian's DomElementInfo (`cls`, `attr`, `text`, …) to an element. */
-function applyElementInfo(element: HTMLElement, o: Record<string, any>) {
-  if (o.cls) element.className = Array.isArray(o.cls) ? o.cls.join(" ") : String(o.cls);
-  if (o.attr) {
-    for (const [key, value] of Object.entries(o.attr as Record<string, unknown>)) {
-      if (value === null || value === undefined) element.removeAttribute(key);
-      else element.setAttribute(key, String(value));
-    }
-  }
-  if (o.title !== undefined) element.title = String(o.title);
-  if (o.text !== undefined && o.text !== null) {
-    if (typeof o.text === "string") element.textContent = o.text;
-    else element.appendChild(o.text as Node);
-  }
-  const any = element as unknown as Record<string, unknown>;
-  for (const key of ["value", "type", "placeholder", "href"]) {
-    if (o[key] !== undefined && key in element) any[key] = o[key];
-  }
-}
-
 /** Render a DQL block placeholder. */
 export async function runDataviewBlock(
   el: HTMLElement,
@@ -1012,5 +946,3 @@ export function runDataviewInline(
   el.replaceChildren();
   renderInlineQuery(el, expression, path, ctx);
 }
-
-export type { QuerySettings };

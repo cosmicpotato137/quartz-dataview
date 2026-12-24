@@ -3,7 +3,12 @@
  * that was just decrypted) has DataviewJS, DQL or JS Engine placeholders, it imports the runtime
  * and hands them over.
  */
-import { PLACEHOLDER_SELECTOR, type ClientConfig, type RuntimeConfig } from "../shared/types";
+import {
+  PENDING_SELECTOR,
+  PLACEHOLDER_SELECTOR,
+  type ClientConfig,
+  type RuntimeConfig,
+} from "../shared/types";
 
 interface RuntimeModule {
   render(elements: HTMLElement[], config: RuntimeConfig): Promise<void>;
@@ -13,9 +18,6 @@ type DataviewWindow = Window & {
   __quartzDataview?: ClientConfig;
   __quartzDataviewLoader?: boolean;
 };
-
-const PENDING = `${PLACEHOLDER_SELECTOR}:not([data-dv-state])`;
-const ALL = PLACEHOLDER_SELECTOR;
 
 (() => {
   const w = window as DataviewWindow;
@@ -33,15 +35,20 @@ const ALL = PLACEHOLDER_SELECTOR;
   };
 
   const run = async (scope: ParentNode = document) => {
-    const elements = Array.from(scope.querySelectorAll<HTMLElement>(PENDING));
+    const elements = Array.from(scope.querySelectorAll<HTMLElement>(PENDING_SELECTOR));
     if (elements.length === 0) return;
     for (const el of elements) el.dataset.dvState = "pending";
 
     const root = siteRoot();
     try {
+      // The first time, fetch the page index while the runtime downloads.
+      const index = runtime
+        ? undefined
+        : fetch(new URL(config.index, root).href, { cache: "no-cache" });
+      index?.catch(() => undefined);
       runtime ??= import(new URL(config.runtime, root).href) as Promise<RuntimeModule>;
       const mod = await runtime;
-      await mod.render(elements, { ...config, root: root.href });
+      await mod.render(elements, { ...config, root: root.href, indexResponse: index });
     } catch (e) {
       runtime = undefined;
       for (const el of elements) {
@@ -62,7 +69,7 @@ const ALL = PLACEHOLDER_SELECTOR;
   // Before an SPA navigation swaps the page, detach rendered containers so scripts that are
   // still running (timers, pending fetches) write into the old nodes, not into the next page.
   document.addEventListener("prenav", () => {
-    for (const el of Array.from(document.querySelectorAll<HTMLElement>(ALL))) {
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>(PLACEHOLDER_SELECTOR))) {
       el.replaceWith(el.cloneNode(false));
     }
   });

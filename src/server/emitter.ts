@@ -4,7 +4,7 @@ import type { BuildCtx, FilePath, ProcessedContent } from "@quartz-community/typ
 import type { ResolvedOptions } from "../options";
 import { INDEX_FILE, INDEX_VERSION, type IndexFile, type PageRecord } from "../shared/types";
 import { RUNTIME_FILE, RUNTIME_SOURCE } from "./assets";
-import { buildPageRecord } from "./records";
+import { buildPageRecord, pagePath } from "./records";
 
 /** Extensions that page-type plugins render (e.g. .canvas, .base); they are not copied as files. */
 function pageTypeExtensions(ctx: BuildCtx): Set<string> {
@@ -22,12 +22,13 @@ export function buildIndex(
   content: ProcessedContent[],
   opts: ResolvedOptions,
 ): IndexFile {
+  const allFiles = (ctx.allFiles ?? []).map((f) => String(f).replace(/\\/g, "/"));
   // Only real notes: page types also hand emitters virtual pages (folder and tag listings).
-  const onDisk = new Set((ctx.allFiles ?? []).map((f) => String(f).replace(/\\/g, "/")));
+  const onDisk = new Set(allFiles);
   const pages: PageRecord[] = [];
   for (const [, file] of content) {
     const data = file.data;
-    const rel = String(data.relativePath ?? "").replace(/\\/g, "/");
+    const rel = pagePath(data) ?? "";
     if (!rel.endsWith(".md")) continue;
     if (onDisk.size > 0 && !onDisk.has(rel)) continue;
     if (data.stealth === true) continue;
@@ -39,10 +40,7 @@ export function buildIndex(
 
   // Non-markdown files Quartz copies verbatim — what dv.io.load / dv.view / dv.io.csv can fetch.
   const skip = pageTypeExtensions(ctx);
-  const files = (ctx.allFiles ?? [])
-    .map((f) => String(f).replace(/\\/g, "/"))
-    .filter((f) => !skip.has(path.extname(f).toLowerCase()))
-    .sort();
+  const files = allFiles.filter((f) => !skip.has(path.extname(f).toLowerCase())).sort();
 
   return { version: INDEX_VERSION, pages, files };
 }
@@ -60,8 +58,8 @@ export async function emitDataview(
   opts: ResolvedOptions,
 ): Promise<FilePath[]> {
   const index = buildIndex(ctx, content, opts);
-  return [
-    await writeFile(ctx, INDEX_FILE, JSON.stringify(index)),
-    await writeFile(ctx, RUNTIME_FILE, RUNTIME_SOURCE),
-  ];
+  return Promise.all([
+    writeFile(ctx, INDEX_FILE, JSON.stringify(index)),
+    writeFile(ctx, RUNTIME_FILE, RUNTIME_SOURCE),
+  ]);
 }

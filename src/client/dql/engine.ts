@@ -19,7 +19,7 @@ import { Result } from "./result";
 export interface QueryEnvironment {
   vault: Vault;
   settings: QuerySettings;
-  /** Fetches a published file (for CSV sources). */
+  /** Fetches a published file (for CSV sources); undefined for any other path. */
   files: { load(path: string): Promise<string | undefined> };
 }
 
@@ -83,7 +83,7 @@ export async function resolveSource(
   const rows: Datarow[] = [];
   for (const path of paths.value) {
     if (getExtension(path).toLowerCase() === "csv") {
-      const text = env.vault.isFile(path) ? await env.files.load(path) : undefined;
+      const text = await env.files.load(path);
       if (text === undefined) return Result.failure(`Could not find CSV file '${path}'.`);
       parseCsv(text).forEach((data, index) => rows.push({ id: `${path}#${index}`, data }));
       continue;

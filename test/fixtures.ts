@@ -1,8 +1,13 @@
 /** Shared fixtures for the browser runtime tests: a small published site and placeholders. */
 import { vi } from "vitest";
 import { render } from "../src/client/runtime";
-import { resolveOptions, runtimeOptions } from "../src/options";
-import { DEFAULT_QUERY_SETTINGS, type IndexFile, type RuntimeConfig } from "../src/shared/types";
+import { resolveOptions } from "../src/options";
+import {
+  DEFAULT_QUERY_SETTINGS,
+  placeholderShape,
+  type IndexFile,
+  type RuntimeConfig,
+} from "../src/shared/types";
 
 export const INDEX: IndexFile = {
   version: 1,
@@ -94,7 +99,7 @@ export const CONFIG: RuntimeConfig = {
   index: "static/dataview/index.json",
   locale: "en-US",
   settings: DEFAULT_QUERY_SETTINGS,
-  options: runtimeOptions(resolveOptions({})),
+  options: resolveOptions({}).runtime,
   obsidianShims: true,
   root: "https://example.com/",
 };
@@ -120,8 +125,9 @@ export function placeholder(
   kind: "dataviewjs" | "dataview" | "js-engine" = "dataviewjs",
   inline = false,
 ) {
-  const el = document.createElement(inline ? "span" : "div");
-  el.className = inline ? `${kind}-inline dataview` : `${kind}-block block-language-${kind}`;
+  const { tag, classes } = placeholderShape(kind, inline, kind);
+  const el = document.createElement(tag);
+  el.className = classes.join(" ");
   el.dataset.dvKind = kind;
   if (inline) el.dataset.dvInline = "";
   el.dataset.dvPath = path;
@@ -132,16 +138,8 @@ export function placeholder(
 
 /** Render a DataviewJS placeholder like the transformer creates, return it. */
 export async function run(code: string, path = "Projects/Alpha.md", page?: object, inline = false) {
-  const el = document.createElement(inline ? "span" : "div");
-  el.className = inline
-    ? "dataviewjs-inline dataview"
-    : "dataviewjs-block block-language-dataviewjs";
-  el.dataset.dvKind = "dataviewjs";
-  if (inline) el.dataset.dvInline = "";
-  el.dataset.dvPath = path;
-  el.dataset.dvSrc = code;
+  const el = placeholder(code, path, "dataviewjs", inline);
   if (page) el.dataset.dvPage = JSON.stringify(page);
-  document.body.appendChild(el);
   await render([el], CONFIG);
   return el;
 }

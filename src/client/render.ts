@@ -24,7 +24,7 @@ export interface RenderContext {
   locale: string;
 }
 
-function el<K extends keyof HTMLElementTagNameMap>(
+export function el<K extends keyof HTMLElementTagNameMap>(
   parent: Node,
   tag: K,
   cls?: string,
@@ -42,6 +42,18 @@ export function renderErrorPre(container: HTMLElement, error: string): HTMLEleme
   const pre = el(container, "pre", "dataview dataview-error");
   text(pre, error);
   return pre;
+}
+
+/** An inline `<code>` with an error message. */
+export function renderErrorCode(container: HTMLElement, error: string): HTMLElement {
+  const code = el(container, "code", "dataview dataview-error");
+  text(code, error);
+  return code;
+}
+
+/** An error in a placeholder: a `<pre>` in a block; an inline query shows nothing. */
+export function renderPlaceholderError(placeholder: HTMLElement, error: string) {
+  if (!placeholder.hasAttribute("data-dv-inline")) renderErrorPre(placeholder, error);
 }
 
 /** Dataview's centred "no results" box. */
